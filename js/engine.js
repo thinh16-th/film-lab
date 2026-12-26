@@ -28,7 +28,7 @@
 
       const S = FL.SHADERS;
       this.prog = {};
-      for (const k of ['color', 'bright', 'blur', 'lens', 'final', 'compose']) this.prog[k] = this._program(S.vert, S[k]);
+      for (const k of ['color', 'motion', 'bright', 'blur', 'lens', 'final', 'compose']) this.prog[k] = this._program(S.vert, S[k]);
 
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -47,6 +47,7 @@
       this.fbF = this._target(); // ảnh hoàn thiện, khi cần đặt vào khung
       this.fbG = this._target(); // bản mờ cho ống kính mềm
       this.fbH = this._target();
+      this.fbI = this._target(); // ảnh sau nét mờ; đổi chỗ với fbA sau khi vẽ
       this.stamp = this._texture();
       this.stampFrom = null;     // canvas dấu ngày đang nằm trong texture
     }
@@ -175,6 +176,15 @@
       gl.uniform1i(this._loc(name), unit);
     }
 
+    /** Bật: dựng các tầng thu nhỏ để đọc ảnh lớn không bị sót. Tắt: trả về cách đọc thường. */
+    _mipmap(tex, on) {
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (on) gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, on ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    }
+
     _draw() { this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4); }
 
     /** Làm mờ Gauss nhiều vòng: srcTex -> tmp -> dst, kết quả nằm ở dst. dst được phép chính là nơi chứa srcTex. */
@@ -223,6 +233,7 @@
       this._f('uSat', r.saturation / 100);
       this._f('uVib', r.vibrance / 100);
       this._f('uDensity', r.density / 100);
+      this._f('uBurn', r.burn / 100);
       this.gl.uniformMatrix3fv(this._loc('uMix'), true, r.mix || [1, 0, 0, 0, 1, 0, 0, 0, 1]);
       const hsl = new Float32Array(24);
       let hslOn = 0;
@@ -239,6 +250,24 @@
       this._f('uSplitSAmt', 1);
       this._f('uSplitHAmt', 1);
       this._draw();
+
+      // Nét mờ khi chụp
+      if (!original && r.blurType !== 'none' && r.blurAmt > 0) {
+        this._mipmap(this.fbA.tex, true);
+        this._resize(this.fbI, W, H);
+        this._use(P.motion, this.fbI);
+        this._tex('uTex', 0, this.fbA.tex);
+        this._v('uRes', [W, H]);
+        this._v('uCenter', [r.blurX / 100, 1 - r.blurY / 100]);
+        this._i('uType', FL.ENUMS.blurType.indexOf(r.blurType));
+        this._f('uAmt', r.blurAmt / 100);
+        this._f('uAngle', r.blurAngle * Math.PI / 180);
+        this._f('uTrail', r.blurTrail / 100);
+        this._f('uKeep', r.blurKeep / 100);
+        this._draw();
+        this._mipmap(this.fbA.tex, false);
+        [this.fbA, this.fbI] = [this.fbI, this.fbA];
+      }
 
       // 2. Làm mờ vùng (chỉ khi có vùng để mờ)
       const L = o.lens || {};
@@ -260,15 +289,9 @@
       }
 
       // 3. Quầng sáng và ống kính mềm. Thu nhỏ qua mipmap để đèn nhỏ không bị sót và bản xuất giống bản xem.
-      const hal = original ? 0 : r.halAmt / 100, soft = original ? 0 : r.soft / 100;
-      if (hal > 0 || soft > 0) {
-        const gl = this.gl;
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, this.fbA.tex);
-        gl.generateMipmap(gl.TEXTURE_2D);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      }
-      if (soft > 0) this._blurChain(this.fbA.tex, this.fbH, this.fbG, 0.55, 2);
+      const hal = original ? 0 : r.halAmt / 100, soft = original ? 0 : r.soft / 100, bloom = original ? 0 : r.burn / 100;
+      if (hal > 0 || soft > 0 || bloom > 0) this._mipmap(this.fbA.tex, true);
+      if (soft > 0 || bloom > 0) this._blurChain(this.fbA.tex, this.fbH, this.fbG, 0.55, 2);
       if (hal > 0) {
         this._use(P.bright, this.fbB);
         this._tex('uTex', 0, this.fbA.tex);
@@ -276,10 +299,7 @@
         this._draw();
         this._blurChain(this.fbB.tex, this.fbC, this.fbB, 0.5 + 3 * (r.halSpread / 100), 2);
       }
-      if (hal > 0 || soft > 0) {
-        this.gl.bindTexture(this.gl.TEXTURE_2D, this.fbA.tex);
-        this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.LINEAR);
-      }
+      if (hal > 0 || soft > 0 || bloom > 0) this._mipmap(this.fbA.tex, false);
 
       // 4. Hiệu ứng: ra canvas, hoặc ra fbF nếu còn phải đặt vào khung
       if (frame) this._resize(this.fbF, W, H);
@@ -308,6 +328,7 @@
       this._tex('uSoftTex', 4, this.fbG.tex);
       this._tex('uStamp', 5, this.stamp);
       this._f('uSoft', soft);
+      this._f('uBloom', bloom);
       this._f('uAberr', original ? 0 : r.aberr / 100);
       this._f('uFlash', r.flash / 100);
       this._f('uLeak', r.leak / 100);

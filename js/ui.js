@@ -1,4 +1,4 @@
-/* Film Lab — giao diện: danh sách ảnh, các tab công cụ, thu phóng, xuất. Tab Ghép ở collage.js, tab Ảnh thẻ ở idphoto.js. */
+/* Film Lab — giao diện: danh sách ảnh, các tab công cụ, thu phóng, xuất. Tab Ghép ở collage.js. */
 (function () {
   'use strict';
   const FL = window.FL;
@@ -85,9 +85,9 @@
   };
   const controls = []; // {sync()}
   let engine = null;
-  let collage = null, idcard = null;
-  /** Tab tự vẽ vùng xem riêng (Ghép, Ảnh thẻ), hoặc null. */
-  const own = () => (state.tab === 'collage' ? collage : state.tab === 'idphoto' ? idcard : null);
+  let collage = null;
+  /** Tab tự vẽ vùng xem riêng (Ghép), hoặc null. */
+  const own = () => (state.tab === 'collage' ? collage : null);
 
   /* ---------- Thông báo ---------- */
   let statusTimer = 0, statusBusy = false;
@@ -360,7 +360,7 @@
   }
 
   /* ---------- Thu phóng và kéo ảnh ---------- */
-  function viewCanvas() { return $(state.tab === 'collage' ? 'collageView' : state.tab === 'idphoto' ? 'idView' : state.framed ? 'frameView' : 'view'); }
+  function viewCanvas() { return $(state.tab === 'collage' ? 'collageView' : state.framed ? 'frameView' : 'view'); }
 
   function layoutView() {
     const vp = $('viewport');
@@ -472,7 +472,7 @@
     const img = curImg();
     document.body.classList.toggle('has-image', !!img);
     markThumbs();
-    if (!img) { state.sug = null; $('imgInfo').textContent = ''; syncAll(); if (state.tab === 'idphoto') idcard.changed(); return; }
+    if (!img) { state.sug = null; $('imgInfo').textContent = ''; syncAll(); return; }
     $('imgInfo').textContent = `${img.name} · ${img.w}×${img.h}`;
     try {
       const bmp = await decode(img, Math.min(PREVIEW_MAX, engine.maxSize));
@@ -494,7 +494,6 @@
       state.view = { zoom: 1, px: 0, py: 0 };
       rebuild();
       drawThumbs();
-      if (state.tab === 'idphoto') idcard.changed();
     } catch (e) {
       status(`Không mở được ${img.name}: ${e.message}`, true);
     }
@@ -505,7 +504,6 @@
     const [gone] = state.images.splice(i, 1);
     URL.revokeObjectURL(gone.url);
     collage.forget(gone);
-    idcard.forget(gone);
     if (histFor === gone) histFor = null;
     renderThumbs();
     if (!state.images.length) {
@@ -653,6 +651,7 @@
     texture: { used: (i) => TEXTURE_ON(i.recipe), clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.texture) },
     brush: { used: (i) => TAB_MODES.brush.some((t) => toolUsed(i, t)), clear: () => TAB_MODES.brush.forEach(clearTool) },
     makeup: { used: (i) => TAB_MODES.makeup.some((t) => toolUsed(i, t)), clear: () => TAB_MODES.makeup.forEach(clearTool) },
+    blur: { used: (i) => i.recipe.blurType !== 'none', clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.blur) },
     frame: { used: (i) => FL.keysChanged(i.recipe, FL.FRAME_KEYS), clear: (i) => FL.resetKeys(i.recipe, FL.FRAME_KEYS) },
     layout: { used: (i) => !G.isIdentity(i.geo), clear: (i) => { exitCrop(false); i.geo = G.defaults(); } },
   };
@@ -896,7 +895,7 @@
       fav.g.style.display = fav.b.style.display = favs.length ? '' : 'none';
     };
     group('Nổi bật', FL.HOT.map((id) => filterTile(id, FL.presetById(id).name).btn));
-    for (const cat of FL.PRESET_CATS) group(cat.name, FL.PRESETS.filter((p) => p.cat === cat.id).map((p) => filterTile(p.id, p.name).btn));
+    for (const cat of FL.PRESET_CATS) group(cat.name, [...FL.PRESETS.filter((p) => p.cat === cat.id), ...(cat.also || []).map(FL.presetById)].map((p) => filterTile(p.id, p.name).btn));
     syncFavs();
 
     const mineChip = el('button', { class: 'chip', text: 'Của tôi', onclick: () => {
@@ -947,7 +946,7 @@
     const split = ['splitShadowHue', 'splitShadowAmt', 'splitHighHue', 'splitHighAmt'];
     buildPages(panel, [
       one('exposure', 'Phơi sáng'), one('contrast', 'Tương phản'), one('highlights', 'Vùng sáng'), one('shadows', 'Vùng tối'), one('fade', 'Phai màu'),
-      one('temp', 'Nhiệt độ'), one('tint', 'Tông màu'), one('saturation', 'Bão hòa'), one('vibrance', 'Độ rực'), one('density', 'Đậm film'),
+      one('temp', 'Nhiệt độ'), one('tint', 'Tông màu'), one('saturation', 'Bão hòa'), one('vibrance', 'Độ rực'), one('density', 'Đậm film'), one('burn', 'Cháy sáng'),
       recipePage('Từng màu', ['hsl'], buildHsl(), null, { cls: 'hsl', face: ' ' }),
       recipePage('Tách tông', split, [param('splitShadowHue', 'Màu vùng tối', 'hue'), param('splitShadowAmt', 'Lượng vùng tối'),
         param('splitHighHue', 'Màu vùng sáng', 'hue'), param('splitHighAmt', 'Lượng vùng sáng')], null, { cls: 'split', face: ' ' }),
@@ -1069,7 +1068,7 @@
     renderMine();
     const box = section('Công thức của tôi', true, [
       el('div', { class: 'saveRow' }, [name, save]), mineList, tools,
-      hint('Lưu cả filter, chỉnh và chất liệu. Công thức nằm trong trình duyệt này; Xuất JSON để giữ lâu dài hoặc chuyển máy.'),
+      hint('Lưu toàn bộ: máy, filter, chỉnh, chất liệu, nét mờ, khung và dấu ngày; bấm Áp sẽ thay hết các phần này của ảnh. Công thức nằm trong trình duyệt này; Xuất JSON để giữ lâu dài hoặc chuyển máy.'),
     ]);
     box.classList.add('mineBox');
     return box;
@@ -1192,6 +1191,47 @@
         sliderRow('Góc', [-45, 45], () => 0, (g) => g.angle, (g, v) => { g.angle = v; }, { target: geoOf, after: geoChanged })],
         changed: (i) => i.geo.angle !== 0, reset: (i) => { i.geo.angle = 0; done(); } },
     ]);
+  }
+
+  /* ---------- Tab Nét mờ ---------- */
+  const BLURS = {
+    none: { name: 'Không', note: '' },
+    shake: { name: 'Rung tay', note: 'Cả ảnh nhoè theo một hướng, đèn kéo thành vệt', angle: true },
+    ghost: { name: 'Bóng ma', note: 'Hình rõ kèm vệt kéo phía sau, như chụp flash màn trập chậm', angle: true },
+    zoom: { name: 'Phóng', note: 'Nhoè toả ra từ tâm', center: true },
+    spin: { name: 'Xoáy', note: 'Nhoè xoay quanh tâm', center: true },
+    soft: { name: 'Lệch nét', note: 'Mờ đều như lấy nét trượt' },
+    dream: { name: 'Mơ màng', note: 'Còn nét bên dưới, phủ lớp sáng mềm' },
+  };
+  function buildBlurTab() {
+    const panel = $('panel-blur'), D = FL.DEFAULT_RECIPE, tiles = [];
+    panelHead(panel, 'blur', 'Nét mờ', 'Bỏ nét mờ');
+    const now = () => BLURS[(recipe() || D).blurType];
+    const box = el('div', { class: 'frames' });
+    for (const [id, b] of Object.entries(BLURS)) {
+      const canvas = makeCanvas(CARD, CARD);
+      const btn = el('button', { class: 'tile', title: b.note || 'Không dùng nét mờ', onclick: () => { const q = recipe(); if (q) { q.blurType = id; syncAll(); onChange(); } } }, [canvas, el('span', { text: b.name })]);
+      tiles.push({ id, canvas, btn });
+      box.append(btn);
+    }
+    jobs.blur = { tiles: () => tiles, source: fitThumb, paint: (t) => {
+      const q = FL.normalizeRecipe({ v: 2, blurType: t.id, blurAmt: 50 });
+      thumbEngine.render(q, { noFrame: true });
+      paintCard(t.canvas, thumbEngine.canvas, q);
+    } };
+    const info = note(''), target = { target: () => (recipe() && recipe().blurType !== 'none' ? recipe() : null) };
+    const row = (key, label, o) => sliderRow(label, FL.RANGES[key], () => D[key], (q) => q[key], (q, v) => { q[key] = v; }, { ...target, ...o });
+    const angle = row('blurAngle', 'Hướng'), trail = row('blurTrail', 'Vệt đèn'), cx = row('blurX', 'Tâm ngang'), cy = row('blurY', 'Tâm dọc'), keep = row('blurKeep', 'Vùng giữ rõ', { after: () => { syncAll(); onChange(); } });
+    const more = [row('blurAmt', 'Độ mờ'), angle, trail, keep, cx, cy];
+    controls.push({ sync: () => {
+      const q = recipe(), on = !!q && q.blurType !== 'none', b = now(), show = (n, v) => { n.style.display = v ? '' : 'none'; };
+      for (const t of tiles) { t.btn.setAttribute('aria-pressed', q && q.blurType === t.id ? 'true' : 'false'); t.btn.disabled = !q; }
+      more.forEach((n) => show(n, on));
+      show(angle, on && b.angle);
+      show(cx, on && (b.center || q.blurKeep > 0)); show(cy, on && (b.center || q.blurKeep > 0));
+      info.textContent = on ? b.note + '.' : 'Chọn một kiểu để làm ảnh nhoè như lúc tay rung hoặc máy đang di chuyển.';
+    } });
+    panel.append(el('div', { class: 'mode' }, [el('h3', { class: 'phoneHead', text: 'Kiểu nhoè' }), box, info, ...more, hint('Khác với Mờ nền ở tab Cọ: nét mờ phủ cả ảnh. "Vùng giữ rõ" để lại một vùng rõ, dời vùng đó bằng Tâm ngang và Tâm dọc. Hạt, dấu ngày và khung vẫn nét.')]));
   }
 
   /* ---------- Tab Khung: khung film, dấu ngày, nền theo tỉ lệ ---------- */
@@ -1856,32 +1896,6 @@
     }
   }
 
-  /* ---------- Tab Ảnh thẻ: xem idphoto.js ---------- */
-  /** Ảnh chỉ xoay, lật, cắt; không màu film, không nét cọ. mask: vùng chủ thể theo ảnh gốc, hoặc null. */
-  async function renderPlain(img, maxSide, mask) {
-    const bmp = await decode(img, Math.min(maxSide, engine.maxSize));
-    try {
-      const sw = bmp.width, sh = bmp.height, m = G.matrix(sw, sh, img.geo), cs = G.contentSize(sw, sh, img.geo);
-      const put = (pic) => {
-        const c = makeCanvas(cs.w, cs.h), ctx = c.getContext('2d');
-        ctx.imageSmoothingQuality = 'high';
-        ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
-        ctx.drawImage(pic, 0, 0, sw, sh);
-        return c;
-      };
-      return { content: put(bmp), alpha: mask ? put(mask) : null };
-    } finally { bmp.close(); }
-  }
-  /** Chỉnh sáng, ấm lạnh cho một canvas bằng engine; trả về canvas mới. */
-  function tone(canvas, keys) {
-    engine.setImage(canvas);
-    engine.setMask(null);
-    engine.render(FL.normalizeRecipe({ v: 2, ...keys }), { noFrame: true });
-    const c = makeCanvas(canvas.width, canvas.height);
-    c.getContext('2d').drawImage(engine.canvas, 0, 0);
-    return c;
-  }
-
   /* ---------- Tab ---------- */
   const TAB_MODES = { brush: ['blur', 'erase'], makeup: ['paint', 'hair', 'warp'] };
   function setTab(t) {
@@ -1899,7 +1913,6 @@
     }
     for (const p of document.querySelectorAll('.panel')) p.classList.toggle('on', p.id === 'panel-' + t);
     document.body.classList.toggle('mode-collage', t === 'collage');
-    document.body.classList.toggle('mode-id', t === 'idphoto');
     const tb = document.querySelector('.tab.on'), bar = $('tabs');
     bar.scrollTo({ left: tb.offsetLeft - (bar.clientWidth - tb.offsetWidth) / 2, behavior: 'smooth' });
     state.view = { zoom: 1, px: 0, py: 0 };
@@ -1923,8 +1936,7 @@
     const has = !!curImg();
     for (const id of ['btnApplyAll', 'btnReset', 'btnExportOne', 'btnExportAll', 'btnCompare']) $(id).disabled = !has || state.busy;
     if (own()) $('btnExportOne').disabled = state.busy || !own().ready();
-    if (state.tab === 'idphoto') $('btnReset').disabled = $('btnApplyAll').disabled = $('btnExportAll').disabled = true; // ảnh thẻ không dùng công thức
-    $('shutterLabel').textContent = state.tab === 'collage' ? 'Xuất ghép' : state.tab === 'idphoto' ? 'Xuất thẻ' : 'Xuất ảnh';
+    $('shutterLabel').textContent = state.tab === 'collage' ? 'Xuất ghép' : 'Xuất ảnh';
   }
 
   /* ---------- Xuất ---------- */
@@ -2163,7 +2175,7 @@
       });
       markThumbs();
       if (own()) own().changed(false);
-      status(`Đã áp filter, chỉnh màu, chất liệu và khung cho ${state.images.length} ảnh.`);
+      status(`Đã áp filter, chỉnh màu, chất liệu, nét mờ và khung cho ${state.images.length} ảnh.`);
     });
     $('btnReset').addEventListener('click', () => {
       const img = curImg();
@@ -2171,7 +2183,7 @@
       if (img.recipe.cam !== 'none') clearCamera(img.recipe); // bỏ cả khung và ngày do máy mang theo
       for (const keys of Object.values(FL.PARTS)) FL.resetKeys(img.recipe, keys);
       syncAll(); onChange();
-      status('Đã bỏ filter, chỉnh màu và chất liệu.');
+      status('Đã bỏ filter, chỉnh màu, chất liệu và nét mờ.');
     });
     $('btnExportOne').addEventListener('click', () => { if (state.busy) return; if (own()) own().export(); else if (curImg()) exportImages([curImg()], null); });
     $('btnExportAll').addEventListener('click', exportAll);
@@ -2193,16 +2205,6 @@
       exportFormat: () => ({ ext: $('fmt').value, mime: MIME[$('fmt').value], quality: exportQuality() }),
       ui: { sliderRow, selectRow, colorRow, checkRow, button, section, seg, pair, hint, controls },
     });
-    idcard = FL.initIdPhoto({
-      $, el, state, status, makeCanvas, syncAll, layoutView, resetView, setBusy, deliver, renderPlain, tone,
-      current: curImg,
-      selectionOf,
-      plainKey: (img) => `${img.eraseVer}|${JSON.stringify(img.geo)}`,
-      original: (img) => decode(img, PREVIEW_MAX),
-      maxSize: () => engine.maxSize,
-      exportFormat: () => ({ ext: $('fmt').value, quality: exportQuality() }),
-      ui: { sliderRow, colorRow, button, seg, pair, hint, controls },
-    });
     if (TOUCH) engine.maxSize = Math.min(engine.maxSize, 4096); // iPhone giới hạn canvas ~16,7 triệu điểm ảnh
     setBody(document.documentElement.dataset.body);
     loadSaved();
@@ -2212,12 +2214,12 @@
     buildFilterTab();
     buildAdjustTab();
     buildTextureTab();
+    buildBlurTab();
     buildFrameTab();
     buildLayoutTab();
     buildBrushTab();
     buildMakeupTab();
     collage.build();
-    idcard.build();
     bind();
     setTab('camera');
   }

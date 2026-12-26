@@ -52,7 +52,7 @@ void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }
   const color = HEAD + `
 uniform sampler2D uSrc;
 uniform float uStrength, uExposure, uContrast, uHighlights, uShadows, uFade;
-uniform float uTemp, uTint, uSat, uVib, uDensity;
+uniform float uTemp, uTint, uSat, uVib, uDensity, uBurn;
 uniform mat3 uMix;
 uniform vec3 uHsl[8];
 uniform float uHslOn;
@@ -162,6 +162,13 @@ void main(){
   c += (uSplitS - luma(uSplitS)) * uSplitSAmt * 0.6 * (1.0 - l) * (1.0 - l);
   c += (uSplitH - luma(uSplitH)) * uSplitHAmt * 0.6 * l * l;
 
+  // Cháy sáng: vùng sáng tan dần vào trắng ngả ấm (ảnh đen trắng thì trắng trung tính)
+  if (uBurn > 0.0) {
+    l = luma(clamp(c, 0.0, 1.0));
+    float b = uBurn * smoothstep(0.5 - 0.2 * uBurn, 1.0, l);
+    c = 1.0 - (1.0 - clamp(c, 0.0, 1.0)) * (1.0 - b * (uSat < -0.985 ? vec3(0.95) : vec3(0.98, 0.945, 0.86)));
+  }
+
   // Phai màu: nâng điểm đen, hạ nhẹ điểm trắng
   c = c * (1.0 - 0.25 * uFade) + 0.20 * uFade;
 
@@ -186,6 +193,53 @@ uniform sampler2D uTex;
 void main(){
   float w = mix(0.01, 1.0, lensAt(vUv));
   outColor = vec4(texture(uTex, vUv).rgb * w, w);
+}
+`;
+
+  /* Nét mờ khi chụp: lấy trung bình dọc đường di chuyển của máy. Tính bằng ánh sáng tuyến tính nên đèn kéo thành vệt.
+     Mỗi mẫu đọc ở tầng mipmap vừa với khoảng cách giữa hai mẫu, nên ít mẫu mà không lộ bậc và bản xuất giống bản xem. */
+  const motion = HEAD + `
+uniform sampler2D uTex;
+uniform vec2 uRes, uCenter;
+uniform float uAmt, uAngle, uTrail, uKeep;
+uniform int uType; // 1 rung tay, 2 bóng ma, 3 phóng, 4 xoáy, 5 lệch nét, 6 mơ màng
+const int N = 40;
+void main(){
+  vec4 base = texture(uTex, vUv);
+  float side = max(uRes.x, uRes.y);
+  vec2 px = uRes / side;                    // đổi uv sang đơn vị cạnh dài
+  vec2 q = (vUv - uCenter) * px;
+  float far = smoothstep(0.1, 0.62, length(q));
+  float k = uAmt * mix(1.0, far, uKeep);    // giữ rõ quanh tâm
+  vec2 dir = vec2(cos(uAngle), sin(uAngle));
+  float len = uType == 1 ? 0.16 * k : uType == 2 ? 0.2 * k : uType == 3 ? 0.55 * k * length(q) : uType == 4 ? 0.7 * k * length(q) : uType == 5 ? 0.045 * k : 0.07 * k;
+  if (len * side < 0.75) { outColor = base; return; }
+  float gap = uType >= 5 ? 1.8 * len / sqrt(float(N)) : len / float(N);
+  float lod = max(0.0, log2(gap * side * 1.4));
+  vec3 sum = vec3(0.0);
+  float ws = 0.0;
+  for (int i = 0; i < N; i++) {
+    float f = (float(i) + 0.5) / float(N), t = f - 0.5;
+    vec2 at;
+    float w = 1.0;
+    if (uType == 1) at = q + dir * len * t + vec2(-dir.y, dir.x) * len * (0.09 * (t * t * 4.0 - 0.33) + 0.03 * sin(t * 9.0)); // tay rung theo đường hơi cong
+    else if (uType == 2) { at = q - dir * len * f; w = 1.0 - 0.75 * f; }
+    else if (uType == 3) at = q * (1.0 - 0.55 * k * f);
+    else if (uType == 4) { float a = 0.7 * k * t, c = cos(a), s = sin(a); at = vec2(q.x * c - q.y * s, q.x * s + q.y * c); }
+    else { float a = float(i) * 2.399963, r = len * sqrt(f); at = q + r * vec2(cos(a), sin(a)); }
+    vec2 uv = at / px + uCenter;
+    uv = 1.0 - abs(1.0 - mod(uv, 2.0)); // ra ngoài mép thì soi gương
+    vec3 s = textureLod(uTex, uv, lod).rgb;
+    vec3 lin = pow(s, vec3(2.2));
+    w *= 1.0 + 9.0 * uTrail * uTrail * smoothstep(0.55, 1.0, luma(s)); // đèn sáng để lại vệt rõ hơn
+    sum += lin * w;
+    ws += w;
+  }
+  vec3 c = pow(sum / ws, vec3(1.0 / 2.2));
+  if (uType == 2) c = mix(max(c, base.rgb * 0.75), base.rgb, 0.45);                       // flash cuối chuyến: hình rõ đè lên vệt mờ
+  else if (uType == 6) c = mix(base.rgb, 1.0 - (1.0 - base.rgb) * (1.0 - c * 0.6), min(1.0, k * 1.8)) * 0.5 + c * 0.5;
+  float on = smoothstep(0.75, 3.0, len * side); // vùng gần như không mờ thì trả về ảnh nét
+  outColor = vec4(mix(base.rgb, c, on), 1.0);
 }
 `;
 
@@ -215,6 +269,7 @@ uniform int uTexType, uTexBlend;
 uniform float uTexAmt, uTexScale;
 uniform float uDust;
 uniform sampler2D uSoftTex, uStamp;
+uniform float uBloom; // quầng trắng quanh vùng cháy sáng
 uniform float uSoft, uAberr, uFlash, uLeak, uGrainColor; // uGrainColor = 0: ảnh đen trắng, mọi hiệu ứng đều không màu
 uniform vec2 uSeed;       // dời hạt, bụi, vệt sáng; (0, 0) là vị trí mặc định
 uniform vec4 uStampRect;  // x, y, w, h của dấu ngày trong ảnh, gốc trên trái; w = 0 là không có
@@ -287,6 +342,13 @@ void main(){
     vec3 hal = mix(glow, g * mix(vec3(1.0, 0.24, 0.09), vec3(1.0, 0.46, 0.22), smoothstep(0.08, 0.6, g)) * 1.7, 0.75);
     hal *= 1.0 - 0.5 * smoothstep(0.6, 1.0, luma(c));
     c = 1.0 - (1.0 - c) * (1.0 - clamp(hal * uHalAmt * 1.5, 0.0, 1.0));
+  }
+
+  // Cháy sáng: ánh sáng tràn sang vùng bên cạnh
+  if (uBloom > 0.0) {
+    vec3 g = texture(uSoftTex, vUv).rgb;
+    float b = uBloom * 0.75 * smoothstep(0.45, 0.95, luma(g));
+    c = 1.0 - (1.0 - c) * (1.0 - clamp(g * b * (uGrainColor > 0.5 ? vec3(1.0, 0.95, 0.88) : vec3(1.0)), 0.0, 1.0));
   }
 
   // Tối góc
@@ -384,5 +446,5 @@ void main(){
 }
 `;
 
-  FL.SHADERS = { vert, color, bright, blur, lens, final, compose };
+  FL.SHADERS = { vert, color, motion, bright, blur, lens, final, compose };
 })(typeof window !== 'undefined' ? window : globalThis);

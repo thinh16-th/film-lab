@@ -1,4 +1,4 @@
-/* Film Lab — đọc thông tin chụp (EXIF) và ghi cỡ in (DPI) vào file xuất. Hàm thuần, không đụng DOM. */
+/* Film Lab — đọc thông tin chụp (EXIF). Hàm thuần, không đụng DOM. */
 (function (root) {
   'use strict';
   const FL = root.FL || (root.FL = {});
@@ -53,31 +53,6 @@
     if (x.shutter > 0) out.push(x.shutter >= 0.4 ? `${n(x.shutter, 1)}s` : `1/${Math.round(1 / x.shutter)}s`);
     if (x.iso > 0) out.push(`ISO ${x.iso}`);
     return out.join('  ');
-  };
-
-  const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
-  function crc32(a) { let c = 0xFFFFFFFF; for (const b of a) c = CRC[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
-
-  /** Ghi mật độ điểm vào JPEG hoặc PNG để tiệm in ra đúng cỡ. Không nén lại ảnh. Kiểu file khác: trả về nguyên. */
-  FL.setDpi = function (bytes, dpi) {
-    const join = (...parts) => { const o = new Uint8Array(parts.reduce((s, x) => s + x.length, 0)); let p = 0; for (const x of parts) { o.set(x, p); p += x.length; } return o; };
-    if (bytes[0] === 0xFF && bytes[1] === 0xD8) {
-      const head = [0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 1, dpi >> 8, dpi & 255, dpi >> 8, dpi & 255, 0, 0];
-      const has = bytes[2] === 0xFF && bytes[3] === 0xE0 && bytes[6] === 0x4A && bytes[7] === 0x46 && bytes[8] === 0x49 && bytes[9] === 0x46;
-      return join(bytes.subarray(0, 2), new Uint8Array(head), bytes.subarray(has ? 4 + (bytes[4] << 8 | bytes[5]) : 2));
-    }
-    if (bytes[0] === 0x89 && bytes[1] === 0x50) {
-      const be = (n) => [n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255];
-      const ppm = be(Math.round(dpi / 0.0254)), body = [0x70, 0x48, 0x59, 0x73, ...ppm, ...ppm, 1];
-      const parts = [bytes.subarray(0, 33), new Uint8Array([...be(9), ...body, ...be(crc32(body))])]; // 33 = chữ ký + IHDR
-      for (let p = 33; p + 12 <= bytes.length;) {
-        const n = (bytes[p] << 24 | bytes[p + 1] << 16 | bytes[p + 2] << 8 | bytes[p + 3]) >>> 0;
-        if (String.fromCharCode(...bytes.subarray(p + 4, p + 8)) !== 'pHYs') parts.push(bytes.subarray(p, p + 12 + n));
-        p += 12 + n;
-      }
-      return join(...parts);
-    }
-    return bytes;
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = FL;
