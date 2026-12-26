@@ -761,7 +761,8 @@
     const jump = (node, b) => {
       panel.classList.remove('show-mine');
       for (const c of chips.children) c.setAttribute('aria-pressed', c === b ? 'true' : 'false');
-      strip.scrollTo({ left: node.offsetLeft - strip.offsetLeft - 12, behavior: 'smooth' });
+      const left = node.offsetLeft - strip.offsetLeft - 12;
+      strip.scrollTo({ left, behavior: Math.abs(left - strip.scrollLeft) < strip.clientWidth * 2 ? 'smooth' : 'instant' }); // nhóm ở xa thì nhảy thẳng, cuộn mượt mất vài giây
     };
     const group = (name, btns) => {
       const g = el('div', { class: 'fgroup' }, [el('div', { class: 'catTitle', text: name }), ...btns]);
