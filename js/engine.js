@@ -1,0 +1,310 @@
+/* Film Lab — bộ xử lý WebGL2. Nhận ảnh nội dung (đã xoay/crop) + recipe, vẽ lên canvas. */
+(function (root) {
+  'use strict';
+  const FL = root.FL || (root.FL = {});
+  const GLOW_SIZE = 384; // cạnh dài texture làm quầng sáng và nền mờ của khung
+  const LENS_SIZE = 768; // cạnh dài texture làm mờ vùng
+
+  function hueToRgb(deg) {
+    const h = ((deg % 360) + 360) % 360 / 60;
+    const x = 1 - Math.abs(h % 2 - 1);
+    const t = [[1, x, 0], [x, 1, 0], [0, 1, x], [0, x, 1], [x, 0, 1], [1, 0, x]];
+    return t[Math.floor(h) % 6];
+  }
+  const hexToRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+
+  class Engine {
+    constructor(canvas) {
+      const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, premultipliedAlpha: false, antialias: false });
+      if (!gl) throw new Error('Trình duyệt không hỗ trợ WebGL2.');
+      this.canvas = canvas;
+      this.gl = gl;
+      this.maxSize = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 16384);
+      this.width = 0;   // kích thước ảnh nội dung
+      this.height = 0;
+      this.outW = 0;    // kích thước canvas (bằng nội dung, hoặc bằng khung)
+      this.outH = 0;
+      this.hasMask = false;
+
+      const S = FL.SHADERS;
+      this.prog = {};
+      for (const k of ['color', 'bright', 'blur', 'lens', 'final', 'compose']) this.prog[k] = this._program(S.vert, S[k]);
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+      this.src = this._texture();
+      this.mask = this._texture();
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+      this.fbA = this._target(); // ảnh sau chỉnh màu
+      this.fbB = this._target(); // quầng sáng / nền mờ
+      this.fbC = this._target();
+      this.fbD = this._target(); // làm mờ vùng
+      this.fbE = this._target();
+      this.fbF = this._target(); // ảnh hoàn thiện, khi cần đặt vào khung
+    }
+
+    _program(vsSrc, fsSrc) {
+      const gl = this.gl;
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error('Lỗi shader: ' + gl.getShaderInfoLog(sh));
+        return sh;
+      };
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.bindAttribLocation(p, 0, 'aPos');
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Lỗi link shader: ' + gl.getProgramInfoLog(p));
+      return { p, loc: new Map() };
+    }
+
+    _texture() {
+      const gl = this.gl;
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    }
+
+    _target() {
+      const gl = this.gl;
+      const tex = this._texture();
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return { fb, tex, w: 0, h: 0 };
+    }
+
+    _resize(target, w, h) {
+      if (target.w === w && target.h === h) return;
+      const gl = this.gl;
+      gl.bindTexture(gl.TEXTURE_2D, target.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      target.w = w;
+      target.h = h;
+    }
+
+    _upload(tex, source) {
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    }
+
+    /** Nạp ảnh nội dung (ImageBitmap hoặc canvas). */
+    setImage(source) {
+      const w = source.width, h = source.height;
+      if (w > this.maxSize || h > this.maxSize) throw new Error(`Ảnh ${w}x${h} vượt giới hạn ${this.maxSize}px của GPU.`);
+      this._upload(this.src, source);
+      this.width = w;
+      this.height = h;
+      this._resize(this.fbA, w, h);
+      const sized = (limit) => {
+        const k = Math.min(1, limit / Math.max(w, h));
+        return [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
+      };
+      const [gw, gh] = sized(GLOW_SIZE);
+      this._resize(this.fbB, gw, gh);
+      this._resize(this.fbC, gw, gh);
+      const [lw, lh] = sized(LENS_SIZE);
+      this._resize(this.fbD, lw, lh);
+      this._resize(this.fbE, lw, lh);
+    }
+
+    /** Nạp vùng cọ làm mờ (canvas đen trắng cùng tỉ lệ với ảnh nội dung), hoặc null. */
+    setMask(source) {
+      this.hasMask = !!source;
+      if (source) this._upload(this.mask, source);
+    }
+
+    _setOutput(w, h) {
+      if (this.outW === w && this.outH === h && this.canvas.width === w && this.canvas.height === h) return;
+      this.canvas.width = w;
+      this.canvas.height = h;
+      const gl = this.gl;
+      if (gl.drawingBufferWidth !== w || gl.drawingBufferHeight !== h) {
+        throw new Error(`Trình duyệt không cấp được vùng vẽ ${w}x${h}.`);
+      }
+      this.outW = w;
+      this.outH = h;
+    }
+
+    _use(prog, target) {
+      const gl = this.gl;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
+      gl.viewport(0, 0, target ? target.w : this.outW, target ? target.h : this.outH);
+      gl.useProgram(prog.p);
+      this._cur = prog;
+    }
+
+    _loc(name) {
+      const c = this._cur;
+      if (!c.loc.has(name)) c.loc.set(name, this.gl.getUniformLocation(c.p, name));
+      return c.loc.get(name);
+    }
+
+    _f(name, v) { this.gl.uniform1f(this._loc(name), v); }
+    _i(name, v) { this.gl.uniform1i(this._loc(name), v); }
+    _v(name, a) {
+      const gl = this.gl, l = this._loc(name);
+      if (a.length === 2) gl.uniform2fv(l, a); else if (a.length === 3) gl.uniform3fv(l, a); else gl.uniform4fv(l, a);
+    }
+
+    _tex(name, unit, tex) {
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(this._loc(name), unit);
+    }
+
+    _draw() { this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4); }
+
+    /** Làm mờ Gauss nhiều vòng: srcTex -> tmp -> dst, kết quả nằm ở dst. dst được phép chính là nơi chứa srcTex. */
+    _blurChain(srcTex, tmp, dst, step, iters) {
+      let input = srcTex;
+      for (let i = 0; i < iters; i++) {
+        const m = step * Math.pow(2, i);
+        this._use(this.prog.blur, tmp);
+        this._tex('uTex', 0, input);
+        this._v('uDir', [m / tmp.w, 0]);
+        this._draw();
+        this._use(this.prog.blur, dst);
+        this._tex('uTex', 0, tmp.tex);
+        this._v('uDir', [0, m / tmp.h]);
+        this._draw();
+        input = dst.tex;
+      }
+    }
+
+    /** Vẽ recipe lên ảnh hiện tại.
+        opts.original: vẽ ảnh chưa chỉnh · opts.noFrame: bỏ khung ·
+        opts.lens: {amt, mode: 'brush'|'center', size, invert, show} làm mờ vùng. */
+    render(recipe, opts) {
+      if (!this.width) return;
+      const r = recipe;
+      const o = opts || {};
+      const original = !!o.original;
+      const P = this.prog;
+      const W = this.width, H = this.height;
+
+      const frame = o.noFrame ? null : FL.geo.frameLayout(W, H, r.frameAspect, r.framePad, this.maxSize);
+      this._setOutput(frame ? frame.fw : W, frame ? frame.fh : H);
+
+      // 1. Màu
+      this._use(P.color, this.fbA);
+      this._tex('uSrc', 0, this.src);
+      this._f('uStrength', original ? 0 : r.strength / 100);
+      this._f('uExposure', r.exposure / 100);
+      this._f('uContrast', r.contrast / 100);
+      this._f('uHighlights', r.highlights / 100);
+      this._f('uShadows', r.shadows / 100);
+      this._f('uFade', r.fade / 100);
+      this._f('uTemp', r.temp / 100);
+      this._f('uTint', r.tint / 100);
+      this._f('uSat', r.saturation / 100);
+      this._f('uVib', r.vibrance / 100);
+      const hsl = new Float32Array(24);
+      let hslOn = 0;
+      FL.HSL_BANDS.forEach((b, i) => {
+        const a = r.hsl[b.key];
+        for (let j = 0; j < 3; j++) { hsl[i * 3 + j] = a[j] / 100; if (a[j] !== 0) hslOn = 1; }
+      });
+      this.gl.uniform3fv(this._loc('uHsl'), hsl);
+      this._f('uHslOn', hslOn);
+      this._v('uSplitS', hueToRgb(r.splitShadowHue));
+      this._v('uSplitH', hueToRgb(r.splitHighHue));
+      this._f('uSplitSAmt', r.splitShadowAmt / 100);
+      this._f('uSplitHAmt', r.splitHighAmt / 100);
+      this._draw();
+
+      // 2. Làm mờ vùng (chỉ khi có vùng để mờ)
+      const L = o.lens || {};
+      const lensMode = L.mode === 'center' ? 1 : 0;
+      const lensOn = !original && L.amt > 0 && (lensMode === 1 || this.hasMask || L.invert);
+      const lensUniforms = () => {
+        this._i('uLensMode', lensMode);
+        this._f('uLensSize', (L.size || 0) / 100);
+        this._f('uLensInvert', L.invert ? 1 : 0);
+      };
+      if (lensOn) {
+        this._use(P.lens, this.fbE);
+        this._tex('uTex', 0, this.fbA.tex);
+        this._tex('uMask', 3, this.mask);
+        lensUniforms();
+        this._draw();
+        this._blurChain(this.fbE.tex, this.fbD, this.fbE, 0.4 + 2.4 * (L.amt / 100), 3);
+      }
+
+      // 3. Quầng sáng
+      const hal = original ? 0 : r.halAmt / 100;
+      if (hal > 0) {
+        this._use(P.bright, this.fbB);
+        this._tex('uTex', 0, this.fbA.tex);
+        this._f('uThreshold', r.halThreshold / 100);
+        this._draw();
+        this._blurChain(this.fbB.tex, this.fbC, this.fbB, 0.5 + 3 * (r.halSpread / 100), 2);
+      }
+
+      // 4. Hiệu ứng: ra canvas, hoặc ra fbF nếu còn phải đặt vào khung
+      if (frame) this._resize(this.fbF, W, H);
+      this._use(P.final, frame ? this.fbF : null);
+      this._tex('uTex', 0, this.fbA.tex);
+      this._tex('uBlur', 1, this.fbB.tex);
+      this._tex('uLens', 2, this.fbE.tex);
+      this._tex('uMask', 3, this.mask);
+      this._v('uRes', [W, H]);
+      this._f('uOriginal', original ? 1 : 0);
+      this._f('uLensAmt', lensOn ? 1 : 0);
+      lensUniforms();
+      this._f('uMaskShow', lensOn && L.show ? 1 : 0);
+      this._f('uHalAmt', hal);
+      this._f('uVignette', r.vignette / 100);
+      this._f('uGrainAmt', r.grainAmt / 100);
+      this._f('uGrainSize', r.grainSize / 100);
+      this._f('uGrainRough', r.grainRough / 100);
+      this._i('uTexType', FL.ENUMS.texType.indexOf(r.texType));
+      this._i('uTexBlend', FL.ENUMS.texBlend.indexOf(r.texBlend));
+      this._f('uTexAmt', r.texAmt / 100);
+      this._f('uTexScale', r.texScale / 100);
+      this._f('uDust', r.dust / 100);
+      this._draw();
+
+      // 5. Đặt vào khung
+      if (frame) {
+        const mode = FL.ENUMS.frameFill.indexOf(r.frameFill);
+        if (mode > 0) this._blurChain(this.fbF.tex, this.fbC, this.fbB, 2.5, 3);
+        this._use(P.compose, null);
+        this._tex('uTex', 0, this.fbF.tex);
+        this._tex('uBlur', 1, this.fbB.tex);
+        const rc = frame.rect;
+        this._v('uRect', [rc.x / frame.fw, rc.y / frame.fh, rc.w / frame.fw, rc.h / frame.fh]);
+        const fa = frame.fw / frame.fh, ca = W / H;
+        this._v('uCover', fa > ca ? [1, ca / fa] : [fa / ca, 1]);
+        this._v('uColor', hexToRgb(r.frameColor));
+        this._i('uMode', mode);
+        this._draw();
+      }
+    }
+
+    /** Lấy ảnh vừa vẽ. Gọi ngay sau render(). */
+    toBlob(type, quality) {
+      return new Promise((resolve, reject) => {
+        this.canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Không tạo được file ảnh.'))), type, quality);
+      });
+    }
+  }
+
+  FL.Engine = Engine;
+})(typeof window !== 'undefined' ? window : globalThis);

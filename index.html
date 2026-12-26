@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Film Lab</title>
+<meta name="description" content="Chỉnh màu film, ghép ảnh và làm mờ nền ngay trên máy của bạn.">
+<meta name="theme-color" content="#c9d9cf">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Film Lab">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="css/app.css">
+<script>
+  // Màu thân máy: đặt trước khi vẽ để không nháy
+  try {
+    document.documentElement.dataset.body = localStorage.getItem('filmlab.body') || 'mint';
+  } catch (e) { document.documentElement.dataset.body = 'mint'; }
+</script>
+</head>
+<body>
+<div id="app">
+  <header id="deck">
+    <span class="lens" aria-hidden="true"></span>
+    <h1>Film Lab</h1>
+    <span id="count" class="counter" title="Số ảnh đã nạp">0 ảnh</span>
+    <output id="status" class="lcd"></output>
+    <div id="bodies" role="group" aria-label="Màu thân máy">
+      <button data-body="mint" style="--c:#c9d9cf" aria-label="Thân máy xanh mint" title="Xanh mint"></button>
+      <button data-body="kem" style="--c:#eadfc9" aria-label="Thân máy kem" title="Kem"></button>
+      <button data-body="hong" style="--c:#efced0" aria-label="Thân máy hồng" title="Hồng"></button>
+      <button data-body="than" style="--c:#34373b" aria-label="Thân máy than" title="Than"></button>
+    </div>
+    <button id="btnHelp" class="btn icon" aria-pressed="false" aria-label="Hướng dẫn" title="Hiện hướng dẫn">?</button>
+  </header>
+
+  <aside id="left" aria-label="Hộp phim">
+    <button id="btnAdd" class="addTile" aria-label="Thêm ảnh">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg><span>Thêm ảnh</span>
+    </button>
+    <input id="fileInput" type="file" multiple accept="image/jpeg,image/png,image/webp" hidden>
+    <div id="thumbs" aria-label="Ảnh đã nạp"></div>
+  </aside>
+
+  <main id="stage">
+    <button id="empty">
+      <span class="blank" aria-hidden="true"><i></i></span>
+      <span class="big">Lắp ảnh vào máy</span>
+      <span class="sub">JPEG, PNG, WebP. Ảnh không rời khỏi máy bạn.</span>
+    </button>
+    <div id="viewport">
+      <div id="wrap">
+        <canvas id="view"></canvas>
+        <canvas id="collageView"></canvas>
+        <canvas id="paint"></canvas>
+        <div id="charmBox"><i class="cdel" data-charm="del" title="Xoá charm">×</i><i class="cturn" data-charm="turn" title="Kéo để phóng to và xoay"></i></div>
+        <div id="cropBox">
+          <i class="h nw" data-h="nw"></i><i class="h ne" data-h="ne"></i>
+          <i class="h sw" data-h="sw"></i><i class="h se" data-h="se"></i>
+        </div>
+      </div>
+      <div id="brushCursor"></div>
+    </div>
+    <div id="stageBar">
+      <span id="imgInfo"></span>
+      <button id="zoomOut" class="glass" aria-label="Thu nhỏ">−</button>
+      <button id="zoomFit" class="glass" title="Vừa khung"><span id="zoomLabel">100%</span></button>
+      <button id="zoomIn" class="glass" aria-label="Phóng to">+</button>
+      <button id="btnCompare" class="glass" title="Giữ để xem ảnh gốc (hoặc giữ phím \)">Ảnh gốc</button>
+    </div>
+    <div id="dropMask">Thả ảnh để nạp</div>
+    <div id="print" aria-hidden="true"><img alt=""><span></span></div>
+  </main>
+
+  <aside id="right">
+    <nav id="tabs" role="tablist" aria-label="Công cụ">
+      <button class="tab" data-tab="color" role="tab">Màu</button>
+      <button class="tab" data-tab="layout" role="tab">Bố cục</button>
+      <button class="tab" data-tab="brush" role="tab">Cọ</button>
+      <button class="tab" data-tab="collage" role="tab">Ghép</button>
+    </nav>
+    <div id="panel-color" class="panel"></div>
+    <div id="panel-layout" class="panel"></div>
+    <div id="panel-brush" class="panel"></div>
+    <div id="panel-collage" class="panel"></div>
+  </aside>
+
+  <footer id="bar">
+    <div class="side">
+      <button id="btnReset" class="key" title="Bỏ mọi chỉnh màu và hiệu ứng của ảnh này">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg><span>Đặt lại</span>
+      </button>
+      <button id="btnApplyAll" class="key" title="Chép màu, hiệu ứng và khung của ảnh này sang mọi ảnh">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><span>Áp cả lô</span>
+      </button>
+    </div>
+    <button id="btnExportOne" class="shutter"><i aria-hidden="true"></i><span id="shutterLabel">Xuất ảnh</span></button>
+    <div class="side end">
+      <button id="btnExportAll" class="key" title="Xuất mọi ảnh đã nạp">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 22H4a2 2 0 0 1-2-2V6"/><path d="m22 13-1.296-1.296a2.41 2.41 0 0 0-3.408 0L11 18"/><circle cx="12" cy="8" r="2"/><rect x="6" y="2" width="16" height="16" rx="2"/></svg><span>Xuất lô</span>
+      </button>
+      <details id="fmtBox">
+        <summary class="key" title="Định dạng và chất lượng khi xuất">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/></svg><span id="fmtLabel">JPEG</span>
+        </summary>
+        <div class="pop">
+          <label>Định dạng
+            <select id="fmt"><option value="jpg">JPEG</option><option value="webp">WebP</option><option value="png">PNG</option></select>
+          </label>
+          <label>Chất lượng <input id="quality" type="number" inputmode="numeric" min="50" max="100" value="92"></label>
+        </div>
+      </details>
+    </div>
+  </footer>
+</div>
+
+<dialog id="tray" aria-label="Ảnh vừa xuất">
+  <div class="slot" aria-hidden="true"></div>
+  <figure><img alt="Ảnh vừa xuất"><figcaption></figcaption></figure>
+  <div class="trayBtns">
+    <button id="traySave" class="btn primary">Lưu ảnh</button>
+    <button id="trayClose" class="btn">Đóng</button>
+  </div>
+</dialog>
+
+<script src="js/presets.js"></script>
+<script src="js/analyze.js"></script>
+<script src="js/geometry.js"></script>
+<script src="js/shaders.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/templates.js"></script>
+<script src="js/charms.js"></script>
+<script src="js/collage.js"></script>
+<script src="js/detect.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
