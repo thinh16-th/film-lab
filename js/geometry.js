@@ -151,6 +151,8 @@
     for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) r.push([x / cols, y / rows, 1 / cols, 1 / rows]);
     return r;
   };
+  /** Mỗi hàng một số ảnh, các hàng cao bằng nhau: rows(3, 4, 3) là 10 ảnh. */
+  const rows = (...n) => n.flatMap((c, y) => grid(c, 1).map(([x, , w]) => [x, y / n.length, w, 1 / n.length]));
   /* Bố cục theo số ảnh; mỗi ô là [x, y, w, h] chuẩn hoá. */
   collage.LAYOUTS = {
     1: [{ name: '1 ảnh', rects: grid(1, 1) }],
@@ -167,7 +169,16 @@
     7: [{ name: '1 lớn trên', rects: [[0, 0, 1, 0.4], ...grid(3, 2).map(([x, y, w, h]) => [x, 0.4 + y * 0.6, w, h * 0.6])] }],
     8: [{ name: '2 × 4', rects: grid(2, 4) }, { name: '4 × 2', rects: grid(4, 2) }],
     9: [{ name: '3 × 3', rects: grid(3, 3) }],
+    10: [{ name: '3, 4, 3', rects: rows(3, 4, 3) }, { name: '2 × 5', rects: grid(2, 5) }],
+    11: [{ name: '4, 3, 4', rects: rows(4, 3, 4) }],
+    12: [{ name: '3 × 4', rects: grid(3, 4) }, { name: '4 × 3', rects: grid(4, 3) }],
+    13: [{ name: '3, 3, 3, 4', rects: rows(3, 3, 3, 4) }],
+    14: [{ name: '4, 3, 3, 4', rects: rows(4, 3, 3, 4) }],
+    15: [{ name: '3 × 5', rects: grid(3, 5) }, { name: '5 × 3', rects: grid(5, 3) }],
+    16: [{ name: '4 × 4', rects: grid(4, 4) }],
   };
+  /* Khung cơ bản bày sẵn ở đầu tab Ghép: [số ảnh, thứ tự trong LAYOUTS]. Tên lưới là cột × hàng. */
+  collage.BASIC = [[1, 0], [2, 0], [2, 1], [3, 0], [3, 1], [3, 3], [4, 0], [4, 1], [4, 3], [5, 0], [6, 0], [6, 1], [8, 0], [9, 0], [12, 0], [12, 1], [16, 0]];
 
   /** Đổi ô chuẩn hoá sang điểm ảnh: `gap` giữa các ô, `pad` quanh mép khung (mặc định bằng gap). */
   collage.cells = function (rects, W, H, gap, pad) {

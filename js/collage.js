@@ -4,7 +4,7 @@
   'use strict';
   const FL = window.FL;
   const G = FL.geo;
-  const MAX_PHOTOS = 9;
+  const MAX_PHOTOS = 16;
   const OWN_KEY = 'filmlab.charms';
   const DRAG_TYPE = 'application/x-filmlab-charm';
 
@@ -15,7 +15,8 @@
 
     const FRAME = () => ({ aspect: '3:4', pad: 4, gap: 2, radius: 0, bg: '#ffffff', bgMode: 'color', fit: 'contain', tplFit: 'cover', blend: 40 });
     const C = state.collage = {
-      ...FRAME(), sel: [], layout: 0, tpl: null, size: 3000,
+      ...FRAME(), sel: [], layout: 0, slots: 0, tpl: null, // slots: số ô của khung cơ bản đã chọn, 0 = theo số ảnh
+      size: 3000,
       ink: '#333333', accent: '#d9826b', date: today,
       texts: [],                 // mục chữ, xem FL.tpl.drawText
       charms: [],
@@ -31,10 +32,10 @@
     const thumbs = [];     // vẽ lại ảnh thu nhỏ của mẫu khi phông tải xong
 
     const tplOf = () => FL.TEMPLATES.find((t) => t.id === C.tpl) || null;
-    const need = () => { const t = tplOf(); return t ? t.cells.length : 0; };
-    const layouts = () => FL.collage.LAYOUTS[C.sel.length] || null;
+    const need = () => { const t = tplOf(); return t ? t.cells.length : C.slots; };
+    const layouts = () => FL.collage.LAYOUTS[C.slots || C.sel.length] || null;
     const canDraw = () => !!(tplOf() || layouts());
-    const ready = () => (tplOf() ? C.sel.length >= need() : !!layouts());
+    const ready = () => (tplOf() || !!layouts()) && C.sel.length >= need();
     const active = () => C.charms[C.active] || null;
     const textOf = () => C.texts[C.text] || null;
     const photoOf = () => C.sel[C.photo] || null;
@@ -51,7 +52,7 @@
       const rects = list[Math.min(C.layout, list.length - 1)].rects, m = Math.min(W, H) / 100;
       const cells = C.fit === 'blend' ? FL.collage.cells(rects, W, H, 0, 0)
         : C.fit === 'cover' ? FL.collage.cells(rects, W, H, C.gap * m, C.pad * m)
-          : FL.collage.tighten(rects, C.sel.map((i) => { const s = G.contentSize(i.w, i.h, i.geo); return s.w / s.h; }), W, H, C.gap * m, C.pad * m);
+          : FL.collage.tighten(rects, rects.map((_, n) => { const i = C.sel[n], s = i && G.contentSize(i.w, i.h, i.geo); return s ? s.w / s.h : 1; }), W, H, C.gap * m, C.pad * m);
       return cells.map((c) => ({ ...c, rot: 0, cx: c.x + c.w / 2, cy: c.y + c.h / 2 }));
     }
 
@@ -60,7 +61,7 @@
     async function sourceOf(img, side, exporting) {
       if (exporting) return app.renderContent(img, side);
       if (!cache.has(img)) {
-        const src = await app.renderContent(img, C.sel.length > 4 ? 900 : 1300);
+        const src = await app.renderContent(img, C.sel.length > 9 ? 600 : C.sel.length > 4 ? 900 : 1300);
         const c = makeCanvas(src.width, src.height);
         c.getContext('2d').drawImage(src, 0, 0);
         cache.set(img, c);
@@ -194,7 +195,7 @@
         return out;
       }
       if (C.fit === 'blend') return await drawBlend(ctx, W, H, token, exporting) ? out : null;
-      const src = C.bgMode === 'blur' || C.bgMode === 'gradient' ? await sourceOf(C.sel[0], 400, exporting) : null;
+      const src = C.sel[0] && (C.bgMode === 'blur' || C.bgMode === 'gradient') ? await sourceOf(C.sel[0], 400, exporting) : null;
       if (token !== C.token) return null;
       fillBg(ctx, src, { x: 0, y: 0, w: W, h: H });
       if (C.bgMode === 'dots' || C.bgMode === 'lines') FL.tpl.pattern(ctx, W, H, C.bgMode, look());
@@ -270,7 +271,11 @@
       if (at >= 0) C.sel.splice(at, 1);
       else if (C.sel.length < MAX_PHOTOS) C.sel.push(img);
       else { status(`Ghép tối đa ${MAX_PHOTOS} ảnh.`, true); return; }
-      C.layout = 0;
+      if (!tplOf() && C.sel.length > C.slots) { // nhiều ảnh hơn số ô: khung lại theo số ảnh
+        if (C.slots) status(`Đã chuyển sang khung ${C.sel.length} ảnh.`);
+        C.slots = 0;
+      }
+      if (!C.slots) C.layout = 0;
       C.photo = -1;
       changed(true);
     }
@@ -279,21 +284,41 @@
       for (const img of [...views.keys()]) if (!state.images.includes(img)) views.delete(img);
       C.sel = C.sel.filter((x) => state.images.includes(x));
       C.photo = -1;
-      if (!C.sel.length) C.sel = state.images.slice(0, 4);
+      if (!C.sel.length) C.sel = state.images.slice(0, need() || 4);
+      changed(true);
+    }
+    /** Lấy thêm ảnh chưa dùng cho đủ n ô. */
+    function fillSlots(n, from) {
+      for (const img of from) {
+        if (C.sel.length >= n) break;
+        if (!C.sel.includes(img)) C.sel.push(img);
+      }
+    }
+    /** Vừa nạp thêm ảnh khi đang ở tab Ghép. */
+    function added(imgs) {
+      fillSlots(need() || (C.sel.length ? 0 : 4), imgs);
+      changed(true);
+    }
+    /** Chọn khung cơ bản n ô; ô thiếu ảnh để trống, chạm vào để thêm. */
+    function pickBasic(n, layout) {
+      C.sel = C.sel.slice(0, n);
+      pickTemplate(null);
+      C.slots = n;
+      C.layout = layout;
+      fillSlots(n, state.images);
       changed(true);
     }
 
     function pickTemplate(t) {
+      const had = tplOf();
       C.tpl = t ? t.id : null;
+      C.slots = 0;
       C.texts = [...(t ? FL.tpl.textItems(t) : []), ...C.texts.filter((x) => !x.tpl)]; // giữ chữ user tự thêm
       select(null);
       if (t) {
         C.bg = t.bg; C.ink = t.ink; C.accent = t.accent; C.radius = 0;
-        for (const img of state.images) { // tự thêm ảnh còn thiếu
-          if (C.sel.length >= t.cells.length) break;
-          if (!C.sel.includes(img)) C.sel.push(img);
-        }
-      } else C.bg = '#ffffff';
+        fillSlots(t.cells.length, state.images);
+      } else if (had) C.bg = '#ffffff'; // rời mẫu thì bỏ màu nền của mẫu, còn nền user chọn cho khung thì giữ
       app.resetView();
       changed(true);
     }
@@ -409,7 +434,8 @@
         return true;
       }
       const i = hitCell(px, py);
-      if (i < 0 || !C.sel[i]) {
+      if (i >= 0 && !C.sel[i]) { dragging = { kind: 'empty', px, py }; return true; }
+      if (i < 0) {
         if (C.active >= 0 || C.text >= 0 || C.photo >= 0) { select(null); app.syncAll(); }
         return false;
       }
@@ -427,6 +453,7 @@
     }
     function pointerMove(e) {
       if (!dragging || dragging.kind === 'none') return;
+      if (dragging.kind === 'empty') { const [x, y] = toView(e); if (Math.hypot(x - dragging.px, y - dragging.py) > $('collageView').width * 0.03) dragging.kind = 'none'; return; }
       const view = $('collageView'), [px, py] = toView(e), c = dragging.c;
       if (dragging.kind === 'photo') {
         const d = dragging, cell = cellsOf(view.width, view.height)[d.i];
@@ -469,6 +496,7 @@
       if (!dragging) return;
       const d = dragging;
       dragging = null;
+      if (d.kind === 'empty') { $('fileInput').click(); return; } // ô trống: mở chỗ chọn ảnh
       if (d.kind === 'photo' && d.swap >= 0) {
         views.set(C.sel[d.i], d.v0);
         [C.sel[d.i], C.sel[d.swap]] = [C.sel[d.swap], C.sel[d.i]];
@@ -601,6 +629,28 @@
     }
 
     /* ---------- Bảng điều khiển ---------- */
+    const RATIOS = { '3:4': '3:4', '1:1': '1:1', '4:3': '4:3', '4:5': '4:5', '2:3': '2:3', '9:16': '9:16' };
+    /** Khung cơ bản: lưới theo số ảnh, kèm tỉ lệ khung. */
+    function buildBasic() {
+      const btns = FL.collage.BASIC.map(([n, k]) => {
+        const l = FL.collage.LAYOUTS[n][k];
+        const pic = el('div', { class: 'mini' }, l.rects.map(([x, y, w, h]) => el('i', { style: `left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${h * 100}%` })));
+        const b = el('button', { class: 'basicBtn', title: `${n} ảnh, ${l.name}`, onclick: () => pickBasic(n, k) }, [pic, el('b', { text: `${n} ảnh` }), el('span', { text: n === 1 ? 'có viền' : l.name })]);
+        return [n, k, b, pic];
+      });
+      controls.push({ sync: () => {
+        const n = tplOf() ? 0 : C.slots || C.sel.length;
+        for (const [c, k, b, pic] of btns) { b.setAttribute('aria-pressed', c === n && k === C.layout ? 'true' : 'false'); pic.style.aspectRatio = C.aspect.replace(':', '/'); }
+      } });
+      const ratio = seg('Tỉ lệ khung', RATIOS, () => (tplOf() ? '' : C.aspect), (v) => {
+        if (tplOf()) pickBasic(C.sel.length || 4, 0); // mẫu có tỉ lệ riêng: chọn tỉ lệ là chuyển sang khung cơ bản
+        C.aspect = v;
+        app.resetView();
+        changed(false);
+      });
+      return el('div', { class: 'basic' }, [el('div', { class: 'catTitle', text: 'Khung cơ bản' }), el('div', { class: 'ratio' }, [el('span', { text: 'Tỉ lệ' }), ratio]), el('div', { class: 'basics' }, btns.map((x) => x[2]))]);
+    }
+
     function buildTemplates() {
       const btns = [];
       const box = el('div', { class: 'tpls' });
@@ -624,17 +674,14 @@
           FL.tpl.overlay(ctx, W, H, t, o);
           for (const x of FL.tpl.textItems(t)) FL.tpl.drawText(ctx, W, H, x, o);
         };
-        if (t) {
-          const c = document.createElement('canvas');
-          paint(c);
-          thumbs.push(() => paint(c));
-          b.append(c);
-        }
-        b.append(el('span', { text: t ? `${name} (${t.cells.length})` : 'Khung tự do, không dùng mẫu' }));
-        btns.push([t ? t.id : null, b]);
+        const c = document.createElement('canvas');
+        paint(c);
+        thumbs.push(() => paint(c));
+        b.append(c);
+        b.append(el('span', { text: `${name} (${t.cells.length})` }));
+        btns.push([t.id, b]);
         return b;
       };
-      box.append(make(null, 'Lưới tự do'));
       for (const cat of FL.TPL_CATS) {
         box.append(el('div', { class: 'catTitle', text: cat.name }));
         for (const t of FL.TEMPLATES.filter((x) => x.cat === cat.id)) box.append(make(t, t.name));
@@ -824,7 +871,7 @@
       const info = el('p', { class: 'hint lead' });
       controls.push({ sync: () => {
         const n = C.sel.length;
-        if (tplOf()) info.textContent = n < need() ? `Mẫu này cần ${need()} ảnh, đang có ${n}. Chạm ảnh trong dải ảnh để thêm.` : `Mẫu dùng ${need()} ảnh${n > need() ? ` đầu tiên trong ${n} ảnh` : ''}.`;
+        if (need()) info.textContent = n < need() ? `Cần ${need()} ảnh, đang có ${n}. Chạm ô trống để thêm ảnh.` : `${tplOf() ? 'Mẫu' : 'Khung'} dùng ${need()} ảnh${n > need() ? ` đầu tiên trong ${n} ảnh` : ''}.`;
         else info.textContent = layouts() ? `Đang ghép ${n} ảnh. Chạm dải ảnh để thêm hoặc bớt.` : `Chọn 1 đến ${MAX_PHOTOS} ảnh trong dải ảnh.`;
       } });
       const reset = button('Làm lại', () => {
@@ -840,7 +887,7 @@
       reset.title = 'Bỏ chữ, nhãn dán, vị trí ảnh và khung đã chỉnh; giữ ảnh và mẫu đang chọn';
       panel.append(el('div', { class: 'panelHead' }, [el('h2', { text: 'Ghép ảnh' }), reset]),
         seg('Phần', { tpl: 'Mẫu', frame: 'Khung', text: 'Chữ', charm: 'Nhãn dán' }, () => C.page, (v) => { C.page = v; }, 'modes'));
-      for (const [id, nodes] of [['tpl', [info, buildTemplates()]], ['frame', buildFrame()], ['text', buildText()], ['charm', buildStickers()]]) {
+      for (const [id, nodes] of [['tpl', [info, buildBasic(), buildTemplates()]], ['frame', buildFrame()], ['text', buildText()], ['charm', buildStickers()]]) {
         const box = el('div', { class: 'mode' }, nodes);
         controls.push({ sync: () => { box.style.display = C.page === id ? '' : 'none'; } });
         panel.append(box);
@@ -890,7 +937,7 @@
       }
     }
 
-    return { ready, export: exportCollage, build, enter, toggle, placeBox, pointerDown, pointerMove, pointerUp, pointerCancel, scale, wheel, key,
+    return { ready, export: exportCollage, build, enter, added, toggle, placeBox, pointerDown, pointerMove, pointerUp, pointerCancel, scale, wheel, key,
       changed: (sync) => { cache.clear(); changed(sync); }, // gọi từ ngoài: ảnh có thể đã đổi màu
       forget: (img) => { C.sel = C.sel.filter((x) => x !== img); views.delete(img); cache.delete(img); select(null); } };
   };

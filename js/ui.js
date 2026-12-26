@@ -239,7 +239,9 @@
     const img = curImg();
     if (!img || !state.src || state.busy || state.tab === 'collage') return;
     try {
-      const st = buildStage(img, state.src, { cropFull: state.tool === 'crop', cache: true });
+      // xem ảnh gốc: bỏ cả nét cọ, make up, tóc và kéo bóp; giữ xoay và crop để so đúng chỗ
+      const shown = state.original ? { ...img, strokes: [], pieces: [], warp: null, subject: null, sel: null } : img;
+      const st = buildStage(shown, state.src, { cropFull: state.tool === 'crop', cache: !state.original });
       engine.setImage(st.content);
       engine.setMask(st.mask);
       state.m = st.m;
@@ -339,7 +341,7 @@
     }
     renderThumbs();
     if (state.images.length > first) await select(state.cur < 0 ? first : state.cur);
-    if (state.tab === 'collage') collage.changed(true);
+    if (state.tab === 'collage') collage.added(state.images.slice(first));
     if (bad.length) status(`Bỏ qua ${bad.length} file không đọc được: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? '…' : ''}`, true);
     else status(`Đã nạp ${state.images.length - first} ảnh.`);
   }
@@ -369,6 +371,7 @@
   async function select(i) {
     const token = ++selectToken;
     if (state.tool === 'crop') exitCrop(false);
+    setOriginal(false);
     state.cur = i;
     const img = curImg();
     document.body.classList.toggle('has-image', !!img);
@@ -460,6 +463,7 @@
 
   /* ---------- Thành phần bảng chỉnh ---------- */
   function onChange() {
+    setOriginal(false);
     markThumbs();
     scheduleRender();
   }
@@ -638,8 +642,8 @@
   }
   function filterTile(id, name) {
     const canvas = makeCanvas(THUMB, THUMB);
-    const btn = el('button', { class: 'tile', title: name, onclick: () => applyPreset(id) }, [canvas, el('span', { text: name })]);
-    const t = { id, canvas, btn };
+    const btn = el('button', { class: 'tile', title: name, onclick: () => applyPreset(t.id) }, [canvas, el('span', { text: name })]);
+    const t = { id, canvas, btn }; // id của ô gợi ý đổi theo ảnh, nên lúc bấm phải đọc t.id
     filterTiles.push(t);
     return t;
   }
@@ -1328,6 +1332,7 @@
     if (!img || state.busy || (e.button !== 0 && e.button !== 1)) return;
     const vp = $('viewport'), main = e.button === 0 && !state.space && state.tab !== 'collage';
     const handle = e.target.closest ? e.target.closest('#cropBox') : null;
+    if (main && state.tool) setOriginal(false); // sắp vẽ: phải thấy bản đang chỉnh
     if (main && state.pick && state.src) { pickColor(e); e.preventDefault(); return; }
     if (state.tool === 'crop' && handle && e.button === 0) {
       drag = { kind: 'crop', h: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY, d0: { ...state.cropDraft }, rect: $('wrap').getBoundingClientRect() };
@@ -1548,6 +1553,7 @@
   function setTab(t) {
     if (state.busy) return;
     if (state.tool === 'crop') exitCrop(false);
+    setOriginal(false);
     state.tab = t;
     state.tool = TAB_MODES[t] ? state.mode[t] : null;
     state.pick = null;
@@ -1714,7 +1720,9 @@
   function setOriginal(v) {
     if (state.original === v) return;
     state.original = v;
-    scheduleRender();
+    $('btnCompare').setAttribute('aria-pressed', v ? 'true' : 'false');
+    $('btnCompare').textContent = v ? 'Bản đã chỉnh' : 'Ảnh gốc';
+    rebuild();
   }
 
   function bind() {
@@ -1773,8 +1781,12 @@
     new ResizeObserver(layoutView).observe(vp);
 
     const cmp = $('btnCompare');
-    cmp.addEventListener('pointerdown', () => setOriginal(true));
-    for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'blur']) cmp.addEventListener(ev, () => setOriginal(false));
+    let press = null; // bấm: bật hoặc tắt; giữ: chỉ xem trong lúc giữ
+    const flip = (on) => { setOriginal(on); if (on && !isEdited(curImg())) status('Ảnh này chưa chỉnh gì, đang là ảnh gốc.'); };
+    cmp.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; press = { on: state.original, t: e.timeStamp }; flip(!press.on); });
+    cmp.addEventListener('pointerup', (e) => { if (press && e.timeStamp - press.t > 400) setOriginal(false); press = null; });
+    for (const ev of ['pointerleave', 'pointercancel']) cmp.addEventListener(ev, () => { if (press) setOriginal(false); press = null; });
+    cmp.addEventListener('click', (e) => { if (e.detail === 0) flip(!state.original); }); // bàn phím
     const typing = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range' && e.target.type !== 'checkbox';
     window.addEventListener('keydown', (e) => {
       if (typing(e)) return;

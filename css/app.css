@@ -165,6 +165,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; m
 .glass { min-width: 36px; height: 36px; padding: 0 10px; border: 1px solid #4a4c50; border-radius: 8px; background: #2c2e31; color: var(--stage-text); cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; -webkit-touch-callout: none; }
 .glass:active, .glass:hover { background: #3c3f43; }
 .glass:disabled { opacity: .5; }
+.glass[aria-pressed=true] { background: var(--stage-text); color: #1d1f21; border-color: var(--stage-text); }
 .mode-collage #btnCompare { display: none; }
 #dropMask { position: absolute; inset: 8px; display: none; align-items: center; justify-content: center; border: 2px dashed #ffb59c; border-radius: 10px; background: rgba(20, 20, 21, .9); color: var(--stage-text); font-size: 18px; pointer-events: none; }
 .dragging #dropMask { display: flex; }
@@ -283,7 +284,14 @@ input[type=color] { width: 36px; height: 28px; padding: 2px; border: 1px solid v
 .tpls { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
 .tplBtn { min-width: 0; padding: 6px 4px; display: flex; flex-direction: column; align-items: center; gap: 5px; line-height: 1.25; font-size: 12px; }
 .tplBtn canvas { height: 96px; max-width: 100%; object-fit: contain; border-radius: 2px; }
-.tpls > .tplBtn:first-child { grid-column: 1 / -1; min-height: 40px; justify-content: center; font-size: inherit; }
+.basics { display: grid; grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); gap: 8px; }
+.basicBtn { min-width: 0; padding: 7px 2px 6px; display: flex; flex-direction: column; align-items: center; border: 1px solid var(--seam); border-radius: 9px; background: var(--raised); font-size: 12px; line-height: 1.3; cursor: pointer; }
+.basicBtn b { margin-top: 5px; }
+.basicBtn[aria-pressed=true] { background: var(--text); color: var(--body); border-color: var(--text); }
+.mini { position: relative; height: 44px; max-width: 58px; }
+.mini i { position: absolute; background: var(--muted); border: 1px solid var(--raised); }
+.basicBtn[aria-pressed=true] .mini i { background: var(--body); border-color: var(--text); }
+.ratio { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; } .ratio .seg { flex: 1; min-width: 0; margin: 0; } .ratio .seg button { padding: 2px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .chip { flex: none; min-height: 34px; padding: 0 11px; border: 0; border-radius: 17px; background: var(--groove); font-weight: 600; white-space: nowrap; cursor: pointer; }
 .chip[aria-pressed=true] { background: var(--text); color: var(--body); }
@@ -456,6 +464,7 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
   .seg.scroll { flex-wrap: nowrap; overflow: auto hidden; scrollbar-width: none; } .seg.scroll button { flex: none; padding: 2px 10px; }
   .btnRow { margin: 4px 0; } .btnRow.four .btn { padding: 4px 2px; }
   .layouts { grid-template-columns: repeat(6, 1fr); }
+  .basics { display: flex; margin: 2px -12px; padding: 0 12px; overflow: auto hidden; scrollbar-width: none; } .basicBtn { flex: none; width: 66px; }
   .chips { flex-wrap: nowrap; overflow: auto hidden; margin: 2px -12px 6px; padding: 0 12px; scrollbar-width: none; }
   .fonts { display: flex; overflow: auto hidden; scrollbar-width: none; } .fonts button { flex: none; padding: 2px 12px; }
   .charms { grid-template-columns: repeat(auto-fill, minmax(50px, 1fr)); gap: 6px; }
