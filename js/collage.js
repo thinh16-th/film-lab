@@ -1,4 +1,4 @@
-/* Film Lab — tab Ghép: khung ghép tự do, mẫu dựng sẵn, chữ, sticker, xuất ảnh ghép.
+/* Film Lab — tab Ghép: khung ghép tự do, mẫu dựng sẵn, chữ, nhãn dán, xuất ảnh ghép.
    FL.initCollage(app) nhận các hàm dùng chung từ ui.js. */
 (function () {
   'use strict';
@@ -7,7 +7,6 @@
   const MAX_PHOTOS = 9;
   const OWN_KEY = 'filmlab.charms';
   const DRAG_TYPE = 'application/x-filmlab-charm';
-  const STICKER_VER = '20261226c';
 
   FL.initCollage = function (app) {
     const { $, el, state, status, clamp, makeCanvas, ui } = app;
@@ -19,11 +18,11 @@
       ...FRAME(), sel: [], layout: 0, tpl: null, size: 3000,
       ink: '#333333', accent: '#d9826b', date: today,
       texts: [],                 // mục chữ, xem FL.tpl.drawText
-      charms: [], theme: 'face',
-      active: -1, text: -1, photo: -1, // đang chọn: sticker, chữ, ảnh (nhiều nhất một thứ)
+      charms: [],
+      active: -1, text: -1, photo: -1, // đang chọn: nhãn dán, chữ, ảnh (nhiều nhất một thứ)
       page: 'tpl', token: 0, timer: 0,
     };
-    const own = [];        // charm riêng: {id, name, url, image}
+    const own = [];        // nhãn dán user đã lấy từ máy: {id, name, url, image}
     const views = new Map();  // ảnh -> {z, x, y}: phóng và dời trong ô
     const cache = new Map();  // ảnh -> canvas đã chỉnh màu, cỡ xem trước
     const boxes = new WeakMap(); // mục chữ -> ô bao lần vẽ gần nhất
@@ -216,9 +215,7 @@
       }));
     }
 
-    const charmDef = (c) => FL.CHARMS.find((d) => d.id === c.id) || null;
-    const stickers = new Map(); // id -> ảnh sticker đã nạp
-    const charmImage = (c) => { const o = own.find((x) => x.id === c.id); return o ? o.image : stickers.get(c.id) || null; };
+    const charmImage = (c) => { const o = own.find((x) => x.id === c.id); return o ? o.image : null; };
 
     function drawTop(ctx, W, H, keep) {
       const t = tplOf(), o = look();
@@ -226,8 +223,8 @@
       for (const x of C.texts) { const b = FL.tpl.drawText(ctx, W, H, x, o); if (keep) boxes.set(x, b); }
       const m = Math.min(W, H);
       for (const c of C.charms) {
-        const def = charmDef(c), image = charmImage(c);
-        if (def || image) FL.drawCharm(ctx, def, { ...c, x: c.x * W, y: c.y * H, size: c.size / 100 * m }, image);
+        const image = charmImage(c);
+        if (image) FL.drawCharm(ctx, image, { ...c, x: c.x * W, y: c.y * H, size: c.size / 100 * m });
       }
     }
 
@@ -310,13 +307,12 @@
     }
     const PAGE = { charm: 'charm', text: 'text', photo: 'frame' };
 
-    /* ---------- Charm ---------- */
+    /* ---------- Nhãn dán ---------- */
     function addCharm(id, x, y) {
-      if (!base) { status('Hãy chọn ảnh hoặc mẫu trước khi thêm sticker.', true); return; }
-      const def = FL.CHARMS.find((d) => d.id === id);
+      if (!base) { status('Hãy chọn ảnh hoặc mẫu trước khi thêm nhãn dán.', true); return; }
       const n = C.charms.length % 5;
       C.charms.push({ id, x: x === undefined ? 0.5 + (n - 2) * 0.06 : x, y: y === undefined ? 0.5 + (n - 2) * 0.04 : y,
-        size: 18, rot: 0, color: def ? def.color : '#ffffff', flip: false, outline: !own.some((o) => o.id === id) });
+        size: 26, rot: 0, flip: false, outline: own.find((o) => o.id === id).clear });
       select('charm', C.charms.length - 1);
       app.syncAll();
       redrawTop();
@@ -331,7 +327,7 @@
     }
     const charmChanged = () => { placeBox(); redrawTop(); };
 
-    /** Ô bao của sticker hoặc chữ đang chọn, theo điểm ảnh bản xem trước. */
+    /** Ô bao của nhãn dán hoặc chữ đang chọn, theo điểm ảnh bản xem trước. */
     function currentBox() {
       const c = active(), t = textOf(), view = $('collageView');
       if (c) { const px = c.size / 100 * Math.min(view.width, view.height); return { cx: c.x * view.width, cy: c.y * view.height, w: px, h: px, rot: c.rot }; }
@@ -392,7 +388,7 @@
       return -1;
     }
 
-    /** Trả về true nếu thao tác thuộc về sticker, chữ hoặc ảnh trong ô (ui.js sẽ không dời cả khung nữa).
+    /** Trả về true nếu thao tác thuộc về nhãn dán, chữ hoặc ảnh trong ô (ui.js sẽ không dời cả khung nữa).
         Bảng bên dưới chỉ cập nhật khi nhấc tay, vì đổi chiều cao bảng giữa chừng sẽ làm ảnh nhảy khỏi ngón tay. */
     function pointerDown(e) {
       if (!base) return false;
@@ -513,7 +509,7 @@
       return true;
     }
 
-    /* Charm riêng của user: thu nhỏ rồi lưu trong trình duyệt */
+    /* ---------- Nhãn dán lấy từ máy ---------- */
     const loadImage = (url) => new Promise((res, rej) => {
       const i = new Image();
       i.onload = () => res(i);
@@ -521,37 +517,87 @@
       i.src = url;
     });
     function storeOwn() {
-      try { localStorage.setItem(OWN_KEY, JSON.stringify(own.map(({ id, name, url }) => ({ id, name, url })))); }
-      catch (e) { status('Bộ nhớ trình duyệt đã đầy: charm riêng mới chỉ dùng được trong lần mở này.', true); }
+      try { localStorage.setItem(OWN_KEY, JSON.stringify(own.map(({ id, name, url, clear }) => ({ id, name, url, clear })))); }
+      catch (e) { status('Bộ nhớ trình duyệt đã đầy: nhãn dán mới chỉ dùng được trong lần mở này. Bỏ bớt nhãn cũ để lưu.', true); }
     }
     async function loadOwn() {
       let list = [];
       try { list = JSON.parse(localStorage.getItem(OWN_KEY) || '[]'); } catch (e) { list = []; }
       for (const x of Array.isArray(list) ? list : []) {
         if (!x || typeof x.url !== 'string' || !x.url.startsWith('data:image/')) continue;
-        try { own.push({ id: String(x.id), name: String(x.name), url: x.url, image: await loadImage(x.url) }); } catch (e) { /* bỏ qua charm hỏng */ }
+        try { own.push({ id: String(x.id), name: String(x.name), url: x.url, clear: x.clear !== false, image: await loadImage(x.url) }); } catch (e) { /* bỏ qua nhãn hỏng */ }
       }
       app.syncAll();
     }
-    async function addOwn(files) {
+    /** Đưa một hình vào thư viện: thu nhỏ, cắt bỏ mép trong suốt. source: ImageBitmap, ảnh hoặc canvas. */
+    async function keep(id, name, source) {
+      const k = Math.min(1, 480 / Math.max(source.width, source.height));
+      const w = Math.max(1, Math.round(source.width * k)), h = Math.max(1, Math.round(source.height * k));
+      const c = makeCanvas(w, h), ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, 0, w, h);
+      const d = ctx.getImageData(0, 0, w, h).data;
+      let x0 = w, y0 = h, x1 = -1, y1 = -1, clear = false;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const a = d[(y * w + x) * 4 + 3];
+        if (a < 200) clear = true;
+        if (a > 8) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      }
+      if (x1 < 0) throw new Error('hình trống');
+      const out = makeCanvas(x1 - x0 + 1, y1 - y0 + 1);
+      out.getContext('2d').drawImage(c, -x0, -y0);
+      const url = out.toDataURL('image/webp', 0.9); // Safari trả về PNG; cả hai đều giữ nền trong suốt
+      own.unshift({ id, name, url, clear, image: await loadImage(url) });
+      storeOwn();
+    }
+    /** Thêm các file hình vào thư viện rồi dán luôn lên ảnh ghép. */
+    async function addFiles(files) {
       const bad = [];
+      let n = 0;
       for (const f of files) {
         try {
-          if (!['image/png', 'image/webp', 'image/jpeg'].includes(f.type)) throw new Error('sai loại');
-          const bmp = await createImageBitmap(f);
-          const k = Math.min(1, 480 / Math.max(bmp.width, bmp.height));
-          const c = makeCanvas(Math.max(1, Math.round(bmp.width * k)), Math.max(1, Math.round(bmp.height * k)));
-          const ctx = c.getContext('2d');
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(bmp, 0, 0, c.width, c.height);
-          bmp.close();
-          const url = c.toDataURL('image/webp', 0.9); // giữ nền trong suốt
-          own.push({ id: `own-${Date.now()}-${own.length}`, name: f.name, url, image: await loadImage(url) });
-        } catch (e) { bad.push(f.name); }
+          const url = URL.createObjectURL(f);
+          try {
+            const id = `own-${Date.now()}-${own.length}-${n}`;
+            await keep(id, f.name || 'Nhãn dán', await loadImage(url));
+            addCharm(id);
+            n++;
+          } finally { URL.revokeObjectURL(url); }
+        } catch (e) { bad.push(f.name || 'hình vừa dán'); }
       }
       app.syncAll();
-      if (bad.length) status(`Không thêm được: ${bad.join(', ')}`, true); else status('Đã thêm vào charm của tôi.');
-      storeOwn();
+      if (bad.length) status(`Không đọc được: ${bad.slice(0, 3).join(', ')}`, true);
+    }
+    /** Emoji vẽ bằng bộ emoji của chính máy đang dùng. */
+    async function addEmoji(ch) {
+      const id = `emoji-${ch}`;
+      if (!own.some((o) => o.id === id)) {
+        const c = makeCanvas(400, 400), x = c.getContext('2d');
+        x.font = '260px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+        x.textAlign = 'center';
+        x.textBaseline = 'middle';
+        x.fillText(ch, 200, 210);
+        try { await keep(id, ch, c); } catch (e) { status('Máy này không vẽ được emoji đó.', true); return; }
+      }
+      addCharm(id);
+    }
+    const imageFiles = (data) => [...(data ? data.files : [])].filter((f) => f.type.startsWith('image/'));
+    async function pasteClipboard() {
+      try {
+        const files = [];
+        let text = '';
+        for (const it of await navigator.clipboard.read()) {
+          const type = it.types.find((t) => t === 'image/png') || it.types.find((t) => t.startsWith('image/'));
+          if (type) files.push(new File([await it.getType(type)], 'Hình đã dán', { type }));
+          else if (it.types.includes('text/plain')) text += await (await it.getType('text/plain')).text();
+        }
+        const emoji = FL.emojiOf(text);
+        if (files.length) await addFiles(files);
+        for (const ch of emoji) await addEmoji(ch);
+        if (!files.length && !emoji.length) status('Chưa có hình nào được sao chép. Hãy sao chép một hình rồi bấm Dán.', true);
+      } catch (e) {
+        status('Trình duyệt không cho đọc hình đã sao chép. Hãy chạm giữ vào ô bên dưới rồi chọn Dán.', true);
+      }
     }
 
     /* ---------- Bảng điều khiển ---------- */
@@ -711,72 +757,52 @@
         hint('Chạm vào chữ trên ảnh, kể cả chữ của mẫu, để sửa. Kéo để dời, kéo chấm tròn để phóng và xoay.')];
     }
 
-    /* --- Trang Sticker --- */
-    const loading = new Map();
-    /** Nạp gói sticker của một chủ đề khi mở tới. */
-    function loadTheme(id) {
-      if (id === 'own' || FL.STICKERS[id] || loading.has(id)) return;
-      loading.set(id, true);
-      const s = el('script', { src: `vendor/stickers/${id}.js?v=${STICKER_VER}` });
-      s.onload = () => { loading.delete(id); s.remove(); app.syncAll(); };
-      s.onerror = () => { loading.delete(id); s.remove(); status('Không tải được sticker. Hãy kiểm tra mạng rồi chọn lại chủ đề.', true); };
-      document.head.append(s);
-    }
-    async function addSticker(it, x, y) {
-      try {
-        if (!stickers.has(it.id)) stickers.set(it.id, await loadImage(it.url));
-        addCharm(it.id, x, y);
-      } catch (e) { status(`Không mở được sticker ${it.name}.`, true); }
-    }
-    /** Thêm theo mã: hình vẽ, charm riêng, hoặc sticker 3D. */
-    function addAny(id, x, y) {
-      const it = Object.values(FL.STICKERS).flat().find((s) => s.id === id);
-      if (it) addSticker(it, x, y); else addCharm(id, x, y);
-    }
+    /* --- Trang Nhãn dán --- */
+    function buildStickers() {
+      const file = el('input', { type: 'file', accept: 'image/*', multiple: '', hidden: '' });
+      file.addEventListener('change', () => { const f = [...file.files]; file.value = ''; if (f.length) addFiles(f); });
+      const canRead = !!(navigator.clipboard && navigator.clipboard.read);
 
-    function buildCharms() {
-      const chips = el('div', { class: 'chips' });
-      const themes = [...FL.CHARM_THEMES, { id: 'own', name: 'Của tôi' }];
-      const chipBtns = themes.map((t) => { const b = el('button', { class: 'chip', text: t.name, onclick: () => { C.theme = t.id; app.syncAll(); } }); chips.append(b); return [t.id, b]; });
-      const file = el('input', { type: 'file', accept: 'image/png,image/webp,image/jpeg', multiple: '', hidden: '' });
-      file.addEventListener('change', () => { const f = [...file.files]; file.value = ''; if (f.length) addOwn(f); });
+      /* Ô nhận từ bàn phím: emoji là chữ, nhãn dán (Memoji, Gboard) được bàn phím chèn vào như hình. */
+      const box = el('div', { class: 'keyBox', contenteditable: 'true', role: 'textbox', 'aria-label': 'Chọn emoji hoặc nhãn dán từ bàn phím', 'data-hint': 'Chạm để mở bàn phím, chọn emoji hoặc nhãn dán' });
+      const take = async () => {
+        const text = box.textContent, pics = [...box.querySelectorAll('img')];
+        box.replaceChildren();
+        for (const p of pics) {
+          try {
+            const id = `own-${Date.now()}-${own.length}`;
+            await keep(id, 'Nhãn dán', await loadImage(p.src));
+            addCharm(id);
+          } catch (e) { status('Không lấy được nhãn dán này từ bàn phím. Hãy lưu nó thành ảnh rồi bấm "Ảnh, tệp".', true); }
+        }
+        for (const ch of FL.emojiOf(text)) await addEmoji(ch);
+      };
+      box.addEventListener('input', (e) => { if (!e.isComposing) take(); });
+      box.addEventListener('compositionend', take);
+
       const gallery = el('div', { class: 'charms' });
       let shown = '';
       controls.push({ sync: () => {
-        if (state.tab !== 'collage' || C.page !== 'charm') return;
-        loadTheme(C.theme);
-        chipBtns.forEach(([id, b]) => b.setAttribute('aria-pressed', id === C.theme ? 'true' : 'false'));
-        const packs = FL.STICKERS[C.theme] || [], sig = `${C.theme}|${own.length}|${packs.length}`;
-        if (sig === shown) return;
+        const sig = own.map((o) => o.id).join();
+        if (sig === shown && gallery.childElementCount) return;
         shown = sig;
-        gallery.replaceChildren();
-        const items = C.theme === 'own' ? own : [...packs, ...FL.CHARMS.filter((c) => c.theme === C.theme)];
-        for (const it of items) {
-          let pic;
-          if (it.layers) {
-            pic = makeCanvas(96, 96);
-            FL.drawCharm(pic.getContext('2d'), it, { x: 48, y: 48, size: 80, outline: true });
-          } else pic = el('img', { src: it.url, alt: '', loading: 'lazy', draggable: 'false' });
-          const b = el('div', { class: 'charmBtn', role: 'button', tabindex: '0', title: it.name, 'aria-label': it.name, draggable: 'true', onclick: () => addAny(it.id),
-            onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); addAny(it.id); } },
-            ondragstart: (e) => { e.dataTransfer.setData(DRAG_TYPE, it.id); e.dataTransfer.effectAllowed = 'copy'; } }, [pic]);
-          if (C.theme === 'own') b.append(el('span', { class: 'rm', text: '×', title: 'Bỏ khỏi thư viện', onclick: (e) => {
+        gallery.replaceChildren(...own.map((it) => el('div', { class: 'charmBtn', role: 'button', tabindex: '0', title: it.name, 'aria-label': it.name, draggable: 'true', onclick: () => addCharm(it.id),
+          onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); addCharm(it.id); } },
+          ondragstart: (e) => { e.dataTransfer.setData(DRAG_TYPE, it.id); e.dataTransfer.effectAllowed = 'copy'; } }, [
+          el('img', { src: it.url, alt: '', draggable: 'false' }),
+          el('span', { class: 'rm', text: '×', title: 'Bỏ khỏi danh sách', onclick: (e) => {
             e.stopPropagation();
             own.splice(own.indexOf(it), 1);
             C.charms = C.charms.filter((x) => x.id !== it.id);
             select(null);
             storeOwn(); app.syncAll(); redrawTop();
-          } }));
-          gallery.append(b);
-        }
-        if (C.theme === 'own') gallery.append(el('button', { class: 'charmBtn add', text: '+', title: 'Thêm ảnh PNG/WebP của bạn', 'aria-label': 'Thêm sticker riêng', onclick: () => file.click() }));
+          } })])));
+        if (!own.length) gallery.append(el('p', { class: 'hint lead', text: 'Nhãn dán bạn đã dùng sẽ hiện ở đây.' }));
       } });
 
       const o = { target: active, after: charmChanged };
-      const tint = colorRow('Màu', (c) => c.color, (c, v) => { c.color = v; }, o);
-      controls.push({ sync: () => { tint.style.display = active() && charmDef(active()) ? '' : 'none'; } });
       const edit = el('div', { class: 'charmEdit' }, [
-        pair(sliderRow('Cỡ', [4, 100], () => 18, (c) => Math.round(c.size), (c, v) => { c.size = v; }, o),
+        pair(sliderRow('Cỡ', [4, 100], () => 26, (c) => Math.round(c.size), (c, v) => { c.size = v; }, o),
           sliderRow('Xoay', [-180, 180], () => 0, (c) => c.rot, (c, v) => { c.rot = v; }, o)),
         el('div', { class: 'btnRow' }, [
           button('Lật', () => { active().flip = !active().flip; charmChanged(); }, 'small'),
@@ -784,12 +810,13 @@
           button('Lên trên', () => { const c = active(); C.charms.splice(C.active, 1); C.charms.push(c); select('charm', C.charms.length - 1); charmChanged(); }, 'small'),
           button('Xoá', removeActive, 'small'),
         ]),
+        checkRow('Viền trắng', () => active() && active().outline, (v) => { if (active()) active().outline = v; }, charmChanged),
       ]);
-      const clear = button('Bỏ hết sticker', () => { C.charms = []; select(null); app.syncAll(); redrawTop(); }, 'small');
-      const more = el('div', null, [tint, checkRow('Viền trắng', () => active() && active().outline, (v) => { if (active()) active().outline = v; }, charmChanged)]);
-      controls.push({ sync: () => { edit.style.display = more.style.display = active() ? '' : 'none'; clear.style.display = C.charms.length ? '' : 'none'; } });
-      return [chips, edit, gallery, more, file, clear,
-        hint('Chạm hoặc kéo sticker vào ảnh ghép. Kéo để dời, kéo chấm tròn hoặc chụm hai ngón để phóng. Mục Của tôi: thêm PNG nền trong suốt của bạn.')];
+      const clear = button('Bỏ hết nhãn dán trên ảnh', () => { C.charms = []; select(null); app.syncAll(); redrawTop(); }, 'small');
+      controls.push({ sync: () => { edit.style.display = active() ? '' : 'none'; clear.style.display = C.charms.length ? '' : 'none'; } });
+      return [el('div', { class: 'btnRow' }, [button('Ảnh, tệp', () => file.click(), 'primary'), ...(canRead ? [button('Dán hình đã sao chép', pasteClipboard)] : [])]),
+        box, file, edit, gallery, clear,
+        hint('Hình nền trong suốt (PNG, WebP) cho kết quả đẹp nhất. iPhone: trong app Ảnh, chạm giữ vào người hoặc vật rồi chọn Sao chép, quay lại đây bấm Dán. Kéo để dời, kéo chấm tròn hoặc chụm hai ngón để phóng.')];
     }
 
     function build() {
@@ -810,10 +837,10 @@
         app.resetView();
         changed(true);
       }, 'small');
-      reset.title = 'Bỏ chữ, sticker, vị trí ảnh và khung đã chỉnh; giữ ảnh và mẫu đang chọn';
+      reset.title = 'Bỏ chữ, nhãn dán, vị trí ảnh và khung đã chỉnh; giữ ảnh và mẫu đang chọn';
       panel.append(el('div', { class: 'panelHead' }, [el('h2', { text: 'Ghép ảnh' }), reset]),
-        seg('Phần', { tpl: 'Mẫu', frame: 'Khung', text: 'Chữ', charm: 'Sticker' }, () => C.page, (v) => { C.page = v; }, 'modes'));
-      for (const [id, nodes] of [['tpl', [info, buildTemplates()]], ['frame', buildFrame()], ['text', buildText()], ['charm', buildCharms()]]) {
+        seg('Phần', { tpl: 'Mẫu', frame: 'Khung', text: 'Chữ', charm: 'Nhãn dán' }, () => C.page, (v) => { C.page = v; }, 'modes'));
+      for (const [id, nodes] of [['tpl', [info, buildTemplates()]], ['frame', buildFrame()], ['text', buildText()], ['charm', buildStickers()]]) {
         const box = el('div', { class: 'mode' }, nodes);
         controls.push({ sync: () => { box.style.display = C.page === id ? '' : 'none'; } });
         panel.append(box);
@@ -829,7 +856,15 @@
         if (!isCharm(e)) return;
         e.preventDefault();
         const view = $('collageView'), [x, y] = toView(e);
-        addAny(e.dataTransfer.getData(DRAG_TYPE), clamp(x / view.width, 0, 1), clamp(y / view.height, 0, 1));
+        addCharm(e.dataTransfer.getData(DRAG_TYPE), clamp(x / view.width, 0, 1), clamp(y / view.height, 0, 1));
+      });
+      window.addEventListener('paste', (e) => { // Ctrl+V trên máy tính, hoặc nhãn dán do bàn phím gửi dạng file
+        if (state.tab !== 'collage' || state.busy) return;
+        const files = imageFiles(e.clipboardData);
+        if (!files.length) return;
+        e.preventDefault();
+        C.page = 'charm';
+        addFiles(files);
       });
       loadOwn();
     }
