@@ -52,7 +52,8 @@ void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }
   const color = HEAD + `
 uniform sampler2D uSrc;
 uniform float uStrength, uExposure, uContrast, uHighlights, uShadows, uFade;
-uniform float uTemp, uTint, uSat, uVib;
+uniform float uTemp, uTint, uSat, uVib, uDensity;
+uniform mat3 uMix;
 uniform vec3 uHsl[8];
 uniform float uHslOn;
 uniform vec3 uSplitS, uSplitH;
@@ -84,16 +85,37 @@ void main(){
   vec3 c = o;
 
   // Phơi sáng: +-1.5 stop
-  c *= exp2(uExposure * 1.5);
+  float ev = exp2(uExposure * 1.5);
+  c *= ev;
 
   // Nhiệt độ / tông màu, giữ nguyên độ sáng
   float l0 = luma(c);
-  c *= vec3(1.0 + 0.25 * uTemp + 0.075 * uTint, 1.0 - 0.15 * uTint, 1.0 - 0.25 * uTemp + 0.075 * uTint);
+  vec3 wb = vec3(1.0 + 0.25 * uTemp + 0.075 * uTint, 1.0 - 0.15 * uTint, 1.0 - 0.25 * uTemp + 0.075 * uTint);
+  c *= wb;
   c *= l0 / max(luma(c), 1e-4);
 
-  // Tương phản quanh điểm giữa
-  c = (c - 0.5) * (uContrast > 0.0 ? 1.0 + uContrast * 0.7 : 1.0 + uContrast * 0.5) + 0.5;
+  // Đảo màu: mỗi hàng của ma trận cộng lại bằng 1 nên xám vẫn xám
+  c = uMix * c;
+  vec3 top = uMix * (ev * wb / luma(wb)); // trắng của ảnh gốc đang nằm ở đâu
+
+  // Giảm tương phản quanh điểm giữa
+  if (uContrast < 0.0) {
+    float k = 1.0 + uContrast * 0.5;
+    c = (c - 0.5) * k + 0.5;
+    top = (top - 0.5) * k + 0.5;
+  }
+
+  // Vai sáng của film: phần vượt trắng được nén dần, trắng của ảnh gốc về đúng 1. Không chỉnh gì thì không đổi.
+  top = max(top, 1.0);
+  vec3 t = clamp((c - 0.7) / (top - 0.7), 0.0, 1.0);
+  c = mix(min(c, 1.0), 0.7 + 0.3 * (1.0 - pow(1.0 - t, (top - 0.7) / 0.3)), step(0.7, c));
   c = max(c, 0.0);
+
+  // Tăng tương phản: cong ở hai đầu nên không cháy trắng, không bệt đen
+  if (uContrast > 0.0) {
+    vec3 k = vec3(1.0 + uContrast * 0.7);
+    c = mix(0.5 * pow(2.0 * c, k), 1.0 - 0.5 * pow(max(2.0 - 2.0 * c, 0.0), k), step(0.5, c));
+  }
 
   // Vùng sáng / vùng tối
   float l = luma(c);
@@ -126,6 +148,14 @@ void main(){
   float spx = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
   c = mix(vec3(luma(c)), c, 1.0 + uVib * (1.0 - clamp(spx, 0.0, 1.0)));
   c = clamp(c, 0.0, 1.0);
+
+  // Độ đậm màu film: màu càng đậm càng sẫm; da được giữ nhẹ tay; vùng rất sáng nhạt màu dần
+  if (uDensity > 0.0) {
+    float M = max(max(c.r, c.g), max(c.b, 1e-4)), sat = (M - min(c.r, min(c.g, c.b))) / M;
+    c = M * pow(c / M, vec3(1.0 + 0.55 * uDensity * mix(0.45, 1.0, smoothstep(0.3, 0.65, sat))));
+    l = luma(c);
+    c = mix(c, vec3(l), 0.6 * uDensity * smoothstep(0.72, 1.0, l));
+  }
 
   // Tách tông: chỉ thêm sắc, không đổi độ sáng
   l = luma(c);
@@ -173,7 +203,7 @@ void main(){
 }
 `;
 
-  /* Pass 4: quầng sáng -> tối góc -> hạt -> chất liệu -> bụi xước.
+  /* Pass 4: ống kính -> flash -> quầng sáng -> tối góc -> lọt sáng -> dấu ngày -> hạt -> chất liệu -> bụi xước.
      p là toạ độ "điểm ảnh chuẩn" (cạnh dài = 1500) nên không phụ thuộc độ phân giải. */
   const final = HEAD + NOISE + LENS + `
 uniform sampler2D uTex, uBlur;
@@ -184,6 +214,11 @@ uniform float uGrainAmt, uGrainSize, uGrainRough;
 uniform int uTexType, uTexBlend;
 uniform float uTexAmt, uTexScale;
 uniform float uDust;
+uniform sampler2D uSoftTex, uStamp;
+uniform float uSoft, uAberr, uFlash, uLeak, uGrainColor; // uGrainColor = 0: ảnh đen trắng, mọi hiệu ứng đều không màu
+uniform vec2 uSeed;       // dời hạt, bụi, vệt sáng; (0, 0) là vị trí mặc định
+uniform vec4 uStampRect;  // x, y, w, h của dấu ngày trong ảnh, gốc trên trái; w = 0 là không có
+uniform vec3 uStampColor;
 // Làm mờ vùng: uLens là bản mờ của ảnh, uMask là vùng cọ (trắng = mờ)
 uniform sampler2D uLens;
 uniform float uLensAmt, uMaskShow;
@@ -214,6 +249,15 @@ void main(){
   vec3 c = texture(uTex, vUv).rgb;
   if (uOriginal > 0.5) { outColor = vec4(c, 1.0); return; }
   vec2 p = vUv * uRes / max(uRes.x, uRes.y) * 1500.0;
+  vec2 fromMid = (vUv - 0.5) * uRes / length(uRes) * 2.0; // dài 1 ở góc ảnh
+  float r2 = dot(fromMid, fromMid);
+
+  // Ống kính rẻ: ba màu lệch nhau dần về phía mép
+  if (uAberr > 0.0 && uGrainColor > 0.5) {
+    float e = 0.004 * uAberr;
+    c.r = texture(uTex, 0.5 + (vUv - 0.5) * (1.0 - e)).r;
+    c.b = texture(uTex, 0.5 + (vUv - 0.5) * (1.0 + e)).b;
+  }
 
   // Làm mờ vùng (trước mọi hiệu ứng để hạt vẫn phủ đều lên vùng mờ)
   if (uLensAmt > 0.0) {
@@ -222,24 +266,68 @@ void main(){
     c = mix(c, far.rgb / max(far.a, 0.004), lensMask);
   }
 
+  // Ống kính mềm: hòa bản mờ, mép ảnh mềm hơn giữa
+  if (uSoft > 0.0) c = mix(c, texture(uSoftTex, vUv).rgb, uSoft * (0.22 + 0.4 * smoothstep(0.25, 1.0, r2)));
+
+  // Đèn flash gắn máy: giữa ảnh sáng lên, xung quanh tối theo khoảng cách
+  if (uFlash > 0.0) {
+    float g = exp(-2.6 * r2);
+    float gain = exp2(uFlash * mix(-1.7, 0.45, g) / 2.2);
+    float w = max(gain, 1.0);
+    vec3 x = c * gain, k = clamp((x - 0.7) / (w - 0.7), 0.0, 1.0);
+    c = mix(x, 0.7 + 0.3 * (1.0 - pow(1.0 - k, vec3((w - 0.7) / 0.3))), step(0.7, x));
+    if (uGrainColor > 0.5) c *= mix(vec3(1.0), vec3(0.985, 1.0, 1.03), uFlash * g);
+  }
+
   // Quầng sáng (halation): đỏ cam quanh vùng sáng, hòa kiểu screen
   if (uHalAmt > 0.0) {
     vec3 glow = texture(uBlur, vUv).rgb;
-    vec3 hal = mix(glow, luma(glow) * vec3(1.0, 0.35, 0.15) * 1.6, 0.7);
-    c = 1.0 - (1.0 - c) * (1.0 - clamp(hal * uHalAmt * 1.2, 0.0, 1.0));
+    // sát nguồn sáng ngả cam, càng xa càng đỏ; chỗ đã sáng thì nhận ít hơn
+    float g = luma(glow);
+    vec3 hal = mix(glow, g * mix(vec3(1.0, 0.24, 0.09), vec3(1.0, 0.46, 0.22), smoothstep(0.08, 0.6, g)) * 1.7, 0.75);
+    hal *= 1.0 - 0.5 * smoothstep(0.6, 1.0, luma(c));
+    c = 1.0 - (1.0 - c) * (1.0 - clamp(hal * uHalAmt * 1.5, 0.0, 1.0));
   }
 
   // Tối góc
   float r = length(vUv - 0.5) * 1.4142;
   c *= 1.0 - uVignette * 0.75 * smoothstep(0.35, 1.0, r);
 
-  // Hạt film: nhiều hơn ở vùng trung tính, ít hơn ở trắng và đen tuyệt đối
+  // Lọt sáng: vệt cam đỏ bám một cạnh, có khi thêm cạnh thứ hai
+  if (uLeak > 0.0) {
+    for (int i = 0; i < 2; i++) {
+      vec2 s = uSeed + float(i) * 41.0 + 3.0;
+      float side = hash(s), wide = mix(0.05, 0.17, hash(s + 5.3));
+      float d = side < 0.35 ? vUv.x : side < 0.7 ? 1.0 - vUv.x : side < 0.85 ? vUv.y : 1.0 - vUv.y;
+      float along = side < 0.7 ? vUv.y : vUv.x;
+      d += 0.12 * (fbm(vec2(along * 2.0, s.y * 0.37)) - 0.5);
+      float L = exp(-max(d, 0.0) / wide) * mix(0.25, 1.0, smoothstep(0.3, 0.7, vnoise(vec2(along * 2.2 + s.x, s.y * 0.73))));
+      if (i == 1) L *= step(0.55, hash(s + 9.1)) * 0.7;
+      vec3 add = L * vec3(1.0, 0.3, 0.06) + L * L * L * vec3(0.5, 0.42, 0.2);
+      if (uGrainColor < 0.5) add = vec3(luma(add) * 1.3);
+      c = 1.0 - (1.0 - c) * (1.0 - clamp(add * uLeak * 1.1, 0.0, 0.97));
+    }
+  }
+
+  // Dấu ngày: in bằng ánh sáng lên phim, nên nằm dưới hạt
+  if (uStampRect.z > 0.0) {
+    vec2 q = (vec2(vUv.x, 1.0 - vUv.y) - uStampRect.xy) / uStampRect.zw;
+    if (q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0) {
+      vec2 m = texture(uStamp, q).rg;
+      c *= 1.0 - 0.45 * m.g; // tối nhẹ quanh chữ để đọc được trên nền sáng
+      c = 1.0 - (1.0 - c) * (1.0 - uStampColor * m.g * 0.42);
+      c = mix(c, uStampColor, m.r * 0.94);
+    }
+  }
+
+  // Hạt film: nhiều nhất ở vùng trung tính, ba lớp màu lệch nhau nhẹ; lưới xoay để không lộ ô vuông
   if (uGrainAmt > 0.0) {
     float gs = mix(0.6, 3.5, uGrainSize);
-    float n = (vnoise(p / gs) - 0.5) + uGrainRough * 0.8 * (vnoise(p / (gs * 2.7) + 17.0) - 0.5);
-    float l = luma(c);
-    float w = mix(1.0, 4.0 * l * (1.0 - l) + 0.25, 0.6);
-    c += n * uGrainAmt * 0.35 * w;
+    vec2 g = mat2(0.8, 0.6, -0.6, 0.8) * p / gs + uSeed;
+    vec3 n = vec3((vnoise(g) - 0.5) + uGrainRough * 0.8 * (vnoise(mat2(0.6, 0.8, -0.8, 0.6) * g / 2.7 + 17.0) - 0.5));
+    if (uGrainColor > 0.5) n = n * 0.72 + 0.55 * (vec3(vnoise(g + 31.0), vnoise(g + 57.0), vnoise(g / 1.3 + 83.0)) - 0.5);
+    float l = clamp(luma(c), 0.0, 1.0);
+    c += n * uGrainAmt * 0.32 * (0.22 + 0.78 * pow(4.0 * l * (1.0 - l), 0.6));
   }
 
   // Chất liệu
@@ -256,7 +344,8 @@ void main(){
 
   // Bụi và vết xước
   if (uDust > 0.0) {
-    vec2 g = p / 40.0, id = floor(g);
+    vec2 g = p / 40.0, id = floor(g) + uSeed;
+    g += uSeed;
     float speck = 0.0;
     if (hash(id + 3.1) > 1.0 - uDust * 0.25) {
       vec2 ctr = id + vec2(hash(id + 7.7), hash(id + 13.3));
@@ -264,10 +353,10 @@ void main(){
       speck = smoothstep(rad, rad * 0.4, length(g - ctr));
       speck *= hash(id + 5.5) > 0.3 ? 1.0 : -0.8;
     }
-    float col = floor(p.x / 90.0), line = 0.0;
+    float col = floor(p.x / 90.0) + uSeed.x, line = 0.0, px = p.x + uSeed.x * 90.0;
     if (hash(vec2(col, 1.7)) > 1.0 - uDust * 0.12) {
       float x = (col + hash(vec2(col, 4.2))) * 90.0 + (vnoise(vec2(col, p.y * 0.01)) - 0.5) * 8.0;
-      line = smoothstep(0.9, 0.0, abs(p.x - x)) * step(0.45, vnoise(vec2(col * 3.3, p.y * 0.004)));
+      line = smoothstep(0.9, 0.0, abs(px - x)) * step(0.45, vnoise(vec2(col * 3.3, p.y * 0.004)));
     }
     c += speck * 0.5 + line * 0.3;
   }

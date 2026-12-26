@@ -59,11 +59,14 @@
     /* ---------- Vẽ ---------- */
     /** Ảnh đã chỉnh màu. Xem trước: lấy bản nhớ sẵn. Xuất: dựng đúng cỡ cần. */
     async function sourceOf(img, side, exporting) {
-      if (exporting) return app.renderContent(img, side);
-      if (!cache.has(img)) {
-        const src = await app.renderContent(img, C.sel.length > 9 ? 600 : C.sel.length > 4 ? 900 : 1300);
+      const token = C.token, how = { stamp: !tplOf() && C.fit === 'contain' || !!tplOf() && C.tplFit === 'contain', alive: () => token === C.token }; // ô cắt bớt ảnh thì bỏ dấu ngày để khỏi bị cụt
+      if (exporting) return app.renderContent(img, side, how);
+      if (!cache.has(img) || cache.get(img).stamp !== how.stamp) {
+        const src = await app.renderContent(img, C.sel.length > 9 ? 600 : C.sel.length > 4 ? 900 : 1300, how);
+        if (!src) return null; // đã có lượt vẽ mới hơn
         const c = makeCanvas(src.width, src.height);
         c.getContext('2d').drawImage(src, 0, 0);
+        c.stamp = how.stamp;
         cache.set(img, c);
       }
       return cache.get(img);
@@ -937,7 +940,8 @@
       }
     }
 
-    return { ready, export: exportCollage, build, enter, added, toggle, placeBox, pointerDown, pointerMove, pointerUp, pointerCancel, scale, wheel, key,
+    return { ready, export: exportCollage, build, enter, leave: () => { clearTimeout(C.timer); C.token++; }, // bỏ lượt vẽ dở, vì nó dùng chung engine với ảnh đang chỉnh
+       added, toggle, placeBox, pointerDown, pointerMove, pointerUp, pointerCancel, scale, wheel, key,
       changed: (sync) => { cache.clear(); changed(sync); }, // gọi từ ngoài: ảnh có thể đã đổi màu
       forget: (img) => { C.sel = C.sel.filter((x) => x !== img); views.delete(img); cache.delete(img); select(null); } };
   };

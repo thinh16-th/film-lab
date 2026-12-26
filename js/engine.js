@@ -45,6 +45,10 @@
       this.fbD = this._target(); // làm mờ vùng
       this.fbE = this._target();
       this.fbF = this._target(); // ảnh hoàn thiện, khi cần đặt vào khung
+      this.fbG = this._target(); // bản mờ cho ống kính mềm
+      this.fbH = this._target();
+      this.stamp = this._texture();
+      this.stampFrom = null;     // canvas dấu ngày đang nằm trong texture
     }
 
     _program(vsSrc, fsSrc) {
@@ -118,6 +122,8 @@
       const [gw, gh] = sized(GLOW_SIZE);
       this._resize(this.fbB, gw, gh);
       this._resize(this.fbC, gw, gh);
+      this._resize(this.fbG, gw, gh);
+      this._resize(this.fbH, gw, gh);
       const [lw, lh] = sized(LENS_SIZE);
       this._resize(this.fbD, lw, lh);
       this._resize(this.fbE, lw, lh);
@@ -190,6 +196,7 @@
 
     /** Vẽ recipe lên ảnh hiện tại.
         opts.original: vẽ ảnh chưa chỉnh · opts.noFrame: bỏ khung ·
+        opts.stamp: dấu ngày do FL.stamp.make dựng ·
         opts.lens: {amt, mode: 'brush'|'center', size, invert, show} làm mờ vùng; show: tô đỏ vùng chọn thay vì làm mờ. */
     render(recipe, opts) {
       if (!this.width) return;
@@ -215,6 +222,8 @@
       this._f('uTint', r.tint / 100);
       this._f('uSat', r.saturation / 100);
       this._f('uVib', r.vibrance / 100);
+      this._f('uDensity', r.density / 100);
+      this.gl.uniformMatrix3fv(this._loc('uMix'), true, r.mix || [1, 0, 0, 0, 1, 0, 0, 0, 1]);
       const hsl = new Float32Array(24);
       let hslOn = 0;
       FL.HSL_BANDS.forEach((b, i) => {
@@ -250,8 +259,16 @@
         this._blurChain(this.fbE.tex, this.fbD, this.fbE, 0.4 + 2.4 * (L.amt / 100), 3);
       }
 
-      // 3. Quầng sáng
-      const hal = original ? 0 : r.halAmt / 100;
+      // 3. Quầng sáng và ống kính mềm. Thu nhỏ qua mipmap để đèn nhỏ không bị sót và bản xuất giống bản xem.
+      const hal = original ? 0 : r.halAmt / 100, soft = original ? 0 : r.soft / 100;
+      if (hal > 0 || soft > 0) {
+        const gl = this.gl;
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.fbA.tex);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      }
+      if (soft > 0) this._blurChain(this.fbA.tex, this.fbH, this.fbG, 0.55, 2);
       if (hal > 0) {
         this._use(P.bright, this.fbB);
         this._tex('uTex', 0, this.fbA.tex);
@@ -259,9 +276,15 @@
         this._draw();
         this._blurChain(this.fbB.tex, this.fbC, this.fbB, 0.5 + 3 * (r.halSpread / 100), 2);
       }
+      if (hal > 0 || soft > 0) {
+        this.gl.bindTexture(this.gl.TEXTURE_2D, this.fbA.tex);
+        this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.LINEAR);
+      }
 
       // 4. Hiệu ứng: ra canvas, hoặc ra fbF nếu còn phải đặt vào khung
       if (frame) this._resize(this.fbF, W, H);
+      const st = original ? null : o.stamp;
+      if (st && this.stampFrom !== st.canvas) { this._upload(this.stamp, st.canvas); this.stampFrom = st.canvas; }
       this._use(P.final, frame ? this.fbF : null);
       this._tex('uTex', 0, this.fbA.tex);
       this._tex('uBlur', 1, this.fbB.tex);
@@ -282,6 +305,16 @@
       this._f('uTexAmt', r.texAmt / 100);
       this._f('uTexScale', r.texScale / 100);
       this._f('uDust', r.dust / 100);
+      this._tex('uSoftTex', 4, this.fbG.tex);
+      this._tex('uStamp', 5, this.stamp);
+      this._f('uSoft', soft);
+      this._f('uAberr', original ? 0 : r.aberr / 100);
+      this._f('uFlash', r.flash / 100);
+      this._f('uLeak', r.leak / 100);
+      this._f('uGrainColor', r.saturation <= -99 ? 0 : 1);
+      this._v('uSeed', [r.seed * 7 % 499, r.seed * 13 % 487]);
+      this._v('uStampRect', st ? st.rect : [0, 0, 0, 0]);
+      this._v('uStampColor', st ? hexToRgb(st.color) : [0, 0, 0]);
       this._draw();
 
       // 5. Đặt vào khung
