@@ -1277,7 +1277,7 @@
   /** Bỏ thao tác đang làm dở (khi đặt ngón thứ hai xuống để thu phóng). */
   function cancelDrag() {
     if (!drag) return;
-    if (drag.kind === 'charm') collage.pointerUp();
+    if (drag.kind === 'charm') collage.pointerCancel();
     if (drag.kind === 'warp') {
       clearInterval(drag.timer);
       const img = curImg();
@@ -1369,6 +1369,7 @@
     if (pinch) {
       if (touches.size < 2) return;
       const p = pinchState();
+      if (state.tab === 'collage' && collage.scale(p.d / pinch.d)) { pinch = p; return; }
       state.view.px += p.x - pinch.x;
       state.view.py += p.y - pinch.y;
       zoomBy(p.d / pinch.d, p.x, p.y);
@@ -1429,7 +1430,7 @@
 
   function onPointerUp(e) {
     if (e && touches.delete(e.pointerId)) {
-      if (!touches.size) { pinch = null; lastPointer = null; $('brushCursor').style.visibility = 'hidden'; }
+      if (!touches.size) { if (pinch && state.tab === 'collage') syncAll(); pinch = null; lastPointer = null; $('brushCursor').style.visibility = 'hidden'; }
     }
     if (!drag) return;
     const d = drag;
@@ -1754,6 +1755,7 @@
     vp.addEventListener('wheel', (e) => {
       e.preventDefault();
       const r = vp.getBoundingClientRect();
+      if (state.tab === 'collage' && collage.wheel(e, Math.exp(-e.deltaY * 0.0015))) return;
       zoomBy(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
     }, { passive: false });
     vp.addEventListener('dblclick', () => { if (state.tool === null) resetView(); });
@@ -1821,7 +1823,7 @@
       $, el, state, status, clamp, makeCanvas, ASPECTS, syncAll, markThumbs, layoutView, resetView, renderContent, setBusy, deliver,
       maxSize: () => engine.maxSize,
       exportFormat: () => ({ ext: $('fmt').value, mime: MIME[$('fmt').value], quality: exportQuality() }),
-      ui: { sliderRow, selectRow, colorRow, checkRow, button, section, hint, controls },
+      ui: { sliderRow, selectRow, colorRow, checkRow, button, section, seg, pair, hint, controls },
     });
     if (TOUCH) engine.maxSize = Math.min(engine.maxSize, 4096); // iPhone giới hạn canvas ~16,7 triệu điểm ảnh
     setBody(document.documentElement.dataset.body);

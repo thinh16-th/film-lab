@@ -53,10 +53,32 @@
     { id: 'many', name: 'Nhiều ảnh' },
   ];
   /* Phông đóng gói kèm app (vendor/fonts) để máy nào cũng ra cùng một ảnh và đủ dấu tiếng Việt. */
-  FL.FONTS = {
-    serif: 'Lora, "Times New Roman", serif',
-    hand: '"Patrick Hand", cursive',
-    sans: '"Be Vietnam Pro", system-ui, sans-serif',
+  FL.FONT_LIST = [
+    { id: 'sans', name: 'Be Vietnam', family: '"Be Vietnam Pro", system-ui, sans-serif', w: [400, 600, 700] },
+    { id: 'mont', name: 'Montserrat', family: 'Montserrat, sans-serif', w: [700] },
+    { id: 'comfortaa', name: 'Comfortaa', family: 'Comfortaa, sans-serif', w: [700] },
+    { id: 'serif', name: 'Lora', family: 'Lora, "Times New Roman", serif', w: [400, 700] },
+    { id: 'playfair', name: 'Playfair', family: '"Playfair Display", serif', w: [400, 700] },
+    { id: 'hand', name: 'Patrick Hand', family: '"Patrick Hand", cursive', w: [400] },
+    { id: 'mali', name: 'Mali', family: 'Mali, cursive', w: [600] },
+    { id: 'itim', name: 'Itim', family: 'Itim, cursive', w: [400] },
+    { id: 'sriracha', name: 'Sriracha', family: 'Sriracha, cursive', w: [400] },
+    { id: 'dancing', name: 'Dancing Script', family: '"Dancing Script", cursive', w: [700] },
+    { id: 'charm', name: 'Charm', family: 'Charm, cursive', w: [700] },
+    { id: 'vibes', name: 'Great Vibes', family: '"Great Vibes", cursive', w: [400] },
+    { id: 'pacifico', name: 'Pacifico', family: 'Pacifico, cursive', w: [400] },
+    { id: 'lobster', name: 'Lobster', family: 'Lobster, cursive', w: [400] },
+    { id: 'oswald', name: 'Oswald', family: 'Oswald, sans-serif', w: [600] },
+    { id: 'anton', name: 'Anton', family: 'Anton, sans-serif', w: [400] },
+    { id: 'bungee', name: 'Bungee', family: 'Bungee, sans-serif', w: [400] },
+    { id: 'vt', name: 'VT323', family: 'VT323, monospace', w: [400] },
+  ];
+  FL.FONTS = Object.fromEntries(FL.FONT_LIST.map((f) => [f.id, f.family]));
+  /** Chuỗi font cho canvas; độ đậm lấy mức gần nhất mà phông có. */
+  FL.fontCss = function (id, weight, size) {
+    const f = FL.FONT_LIST.find((x) => x.id === id) || FL.FONT_LIST[0];
+    const w = f.w.reduce((a, b) => (Math.abs(b - weight) < Math.abs(a - weight) ? b : a));
+    return `${w} ${size}px ${f.family}`;
   };
 
   const cell = (x, y, w, h, o) => Object.assign({ x, y, w, h, rot: 0, frame: 'none' }, o);
@@ -275,28 +297,50 @@
     return lines;
   };
 
-  /** Hoạ tiết trên ảnh + chữ. */
-  tpl.overlay = function (ctx, W, H, t, o) {
-    drawDeco(ctx, W, H, t.over, o);
-    for (const x of t.texts) {
-      const texts = { title: FL.fillText(o.texts.title, o.date), note: FL.fillText(o.texts.note, o.date) };
-      const s = FL.fillText(x.s, o.date, texts).trim();
-      if (!s) continue;
-      const family = FL.FONTS[o.font] || FL.FONTS[x.font];
-      const weight = (FL.FONTS[o.font] ? o.font : x.font) === 'hand' ? 400 : x.weight; // phông viết tay chỉ có một độ đậm
-      let size = x.size * W;
-      const width = x.w * W;
-      ctx.save();
-      ctx.fillStyle = colorOf(x.color, o);
-      ctx.textAlign = x.align;
-      ctx.textBaseline = 'top';
-      ctx.font = `${weight} ${size}px ${family}`;
-      const lines = tpl.wrap((v) => ctx.measureText(v).width, s, width, x.lines);
-      const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
-      if (widest > width) { size *= width / widest; ctx.font = `${weight} ${size}px ${family}`; } // chữ dài thì thu nhỏ cho vừa
-      lines.forEach((l, i) => ctx.fillText(l, x.x * W, x.y * H + i * size * 1.45));
-      ctx.restore();
+  /** Chữ của mẫu thành các mục sửa được. Ngày tháng vẫn ở dạng {dd} để đổi theo ngày chọn. */
+  tpl.textItems = (t) => t.texts.map((x) => ({ ...x, s: x.s.replace('{title}', t.title).replace('{note}', t.note), rot: 0, fx: 'none', fxColor: '#ffffff', tpl: true }))
+    .filter((x) => x.s.trim());
+
+  /** Hoạ tiết nằm trên ảnh. */
+  tpl.overlay = (ctx, W, H, t, o) => drawDeco(ctx, W, H, t.over, o);
+  tpl.pattern = drawPattern;
+  tpl.colorOf = colorOf;
+
+  /** Vẽ một mục chữ, trả về ô bao {cx, cy, w, h} theo điểm ảnh. o = {ink, accent, date}. */
+  tpl.drawText = function (ctx, W, H, x, o) {
+    const s = FL.fillText(x.s, o.date);
+    let size = x.size * W;
+    const width = x.w * W, paras = s.split('\n');
+    ctx.save();
+    ctx.font = FL.fontCss(x.font, x.weight, size);
+    const lines = [];
+    paras.forEach((p, i) => lines.push(...(p.trim() ? tpl.wrap((v) => ctx.measureText(v).width, p, width, Math.max(1, x.lines - lines.length - (paras.length - 1 - i))) : [''])));
+    let widest = Math.max(1, ...lines.map((l) => ctx.measureText(l).width));
+    if (widest > width) { size *= width / widest; widest = width; ctx.font = FL.fontCss(x.font, x.weight, size); } // chữ dài thì thu nhỏ cho vừa
+    const h = lines.length * size * 1.45 - size * 0.25;
+    const left = x.align === 'center' ? x.x * W - widest / 2 : x.align === 'right' ? x.x * W - widest : x.x * W;
+    const box = { cx: left + widest / 2, cy: x.y * H + h / 2, w: widest, h };
+    ctx.translate(box.cx, box.cy);
+    ctx.rotate((x.rot || 0) * Math.PI / 180);
+    ctx.translate(-box.cx, -box.cy);
+    ctx.textAlign = x.align;
+    ctx.textBaseline = 'top';
+    ctx.lineJoin = 'round';
+    if (x.fx === 'label' && s.trim()) {
+      ctx.fillStyle = x.fxColor;
+      ctx.beginPath();
+      ctx.roundRect(left - size * 0.35, x.y * H - size * 0.2, widest + size * 0.7, h + size * 0.35, size * 0.25);
+      ctx.fill();
     }
+    ctx.fillStyle = colorOf(x.color, o);
+    if (x.fx === 'shadow') { ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = size * 0.16; ctx.shadowOffsetY = size * 0.04; }
+    lines.forEach((l, i) => {
+      const y = x.y * H + i * size * 1.45;
+      if (x.fx === 'outline') { ctx.strokeStyle = x.fxColor; ctx.lineWidth = size * 0.18; ctx.strokeText(l, x.x * W, y); }
+      ctx.fillText(l, x.x * W, y);
+    });
+    ctx.restore();
+    return box;
   };
 
   FL.tpl = tpl;

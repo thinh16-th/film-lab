@@ -29,6 +29,7 @@
   const sparkle = (x, y, r) => `M${x} ${y - r}Q${x} ${y} ${x + r} ${y}Q${x} ${y} ${x} ${y + r}Q${x} ${y} ${x - r} ${y}Q${x} ${y} ${x} ${y - r}Z`;
 
   FL.CHARM_THEMES = [
+    { id: 'face', name: 'Cảm xúc' }, { id: 'animal', name: 'Động vật' },
     { id: 'love', name: 'Tình yêu' }, { id: 'nature', name: 'Thiên nhiên' }, { id: 'food', name: 'Ăn uống' },
     { id: 'travel', name: 'Du lịch' }, { id: 'party', name: 'Lễ hội' }, { id: 'journal', name: 'Sổ tay' },
   ];
@@ -84,6 +85,29 @@
     { id: 'scribble', theme: 'journal', name: 'Khoanh tay vẽ', color: '#e8505b', plain: true, layers: [['c', 'M80 26Q50 8 22 26Q0 44 14 66Q34 88 68 80Q98 68 92 42Q84 20 48 20', 4.5]] },
   ];
 
+  /* Sticker 3D (Fluent Emoji, MIT) nằm ở vendor/stickers/<chủ đề>.js, mỗi file tự gọi FL.addStickers khi nạp. */
+  FL.STICKERS = {};
+  FL.addStickers = (theme, rows) => { FL.STICKERS[theme] = rows; };
+
+  /** Ảnh có viền trắng quanh hình, như sticker cắt rời. Giữ lại để không dựng nhiều lần. */
+  const cutouts = new WeakMap();
+  function cutout(image) {
+    if (cutouts.has(image)) return cutouts.get(image);
+    const w = image.width, h = image.height, m = Math.round(Math.max(w, h) * 0.045);
+    const mk = () => { const c = document.createElement('canvas'); c.width = w + 2 * m; c.height = h + 2 * m; return c; };
+    const white = mk(), wx = white.getContext('2d');
+    wx.drawImage(image, m, m);
+    wx.globalCompositeOperation = 'source-in';
+    wx.fillStyle = '#ffffff';
+    wx.fillRect(0, 0, white.width, white.height);
+    const out = mk(), x = out.getContext('2d');
+    for (let i = 0; i < 28; i++) x.drawImage(white, m * 0.92 * Math.cos(i * Math.PI / 14), m * 0.92 * Math.sin(i * Math.PI / 14));
+    x.drawImage(white, 0, 0);
+    x.drawImage(image, m, m);
+    cutouts.set(image, out);
+    return out;
+  }
+
   const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
   const mix = (c, to, k) => '#' + hex(c).map((v, i) => Math.round(v + (to[i] - v) * k).toString(16).padStart(2, '0')).join('');
   FL.charmColor = function (key, main) {
@@ -95,16 +119,17 @@
     return key;
   };
 
-  /** Vẽ một charm. it = {x, y: tâm theo điểm ảnh, size, rot (độ), color, flip, outline}; image: ảnh riêng của user (thay cho def). */
+  /** Vẽ một charm. it = {x, y: tâm theo điểm ảnh, size, rot (độ), color, flip, outline}; image: sticker hoặc ảnh riêng của user (thay cho def). */
   FL.drawCharm = function (ctx, def, it, image) {
     ctx.save();
     ctx.translate(it.x, it.y);
     ctx.rotate((it.rot || 0) * Math.PI / 180);
     if (it.flip) ctx.scale(-1, 1);
     if (image) {
-      const k = it.size / Math.max(image.width, image.height);
+      const k = it.size / Math.max(image.width, image.height), pic = it.outline ? cutout(image) : image;
       ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(image, -image.width * k / 2, -image.height * k / 2, image.width * k, image.height * k);
+      if (it.outline) { ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = it.size * 0.03; ctx.shadowOffsetY = it.size * 0.01; }
+      ctx.drawImage(pic, -pic.width * k / 2, -pic.height * k / 2, pic.width * k, pic.height * k);
       ctx.restore();
       return;
     }

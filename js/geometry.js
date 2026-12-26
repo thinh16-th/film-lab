@@ -153,6 +153,7 @@
   };
   /* Bố cục theo số ảnh; mỗi ô là [x, y, w, h] chuẩn hoá. */
   collage.LAYOUTS = {
+    1: [{ name: '1 ảnh', rects: grid(1, 1) }],
     2: [{ name: '2 cột', rects: grid(2, 1) }, { name: '2 hàng', rects: grid(1, 2) }],
     3: [{ name: '3 cột', rects: grid(3, 1) }, { name: '3 hàng', rects: grid(1, 3) },
         { name: '1 lớn trái', rects: [[0, 0, 0.6, 1], [0.6, 0, 0.4, 0.5], [0.6, 0.5, 0.4, 0.5]] },
@@ -168,13 +169,26 @@
     9: [{ name: '3 × 3', rects: grid(3, 3) }],
   };
 
-  /** Đổi ô chuẩn hoá sang điểm ảnh, khoảng cách `gap` đều giữa các ô và quanh viền. */
-  collage.cells = function (rects, W, H, gap) {
-    const aw = W - gap, ah = H - gap;
-    return rects.map(([x, y, w, h]) => ({
-      x: gap / 2 + x * aw + gap / 2, y: gap / 2 + y * ah + gap / 2,
-      w: Math.max(1, w * aw - gap), h: Math.max(1, h * ah - gap),
-    }));
+  /** Đổi ô chuẩn hoá sang điểm ảnh: `gap` giữa các ô, `pad` quanh mép khung (mặc định bằng gap). */
+  collage.cells = function (rects, W, H, gap, pad) {
+    const p = pad === undefined ? gap : pad;
+    const aw = W - 2 * p + gap, ah = H - 2 * p + gap;
+    return rects.map(([x, y, w, h]) => ({ x: p + x * aw, y: p + y * ah, w: Math.max(1, w * aw - gap), h: Math.max(1, h * ah - gap) }));
+  };
+
+  /** Như cells, nhưng thu gọn cả khối ảnh cho khít khi ảnh nằm trọn trong ô, để khoảng cách giữa các ảnh đều nhau
+      và phần thừa dồn ra ngoài. aspects: tỉ lệ w/h từng ảnh. */
+  collage.tighten = function (rects, aspects, W, H, gap, pad) {
+    const make = (kx, ky) => {
+      const bw = (W - 2 * pad) * kx, bh = (H - 2 * pad) * ky;
+      return collage.cells(rects, bw, bh, gap, 0).map((c) => ({ ...c, x: c.x + (W - bw) / 2, y: c.y + (H - bh) / 2 }));
+    };
+    const area = (cells) => cells.reduce((s, c, i) => { const w = Math.min(c.w, c.h * (aspects[i] || 1)); return s + w * w / (aspects[i] || 1); }, 0);
+    const full = area(make(1, 1)) * 0.999;
+    let kx = 1, ky = 1;
+    for (let k = 0.995; k > 0.1 && area(make(1, k)) >= full; k -= 0.005) ky = k;
+    for (let k = 0.995; k > 0.1 && area(make(k, ky)) >= full; k -= 0.005) kx = k;
+    return make(kx, ky);
   };
 
   /** Vị trí vẽ ảnh iw x ih vào ô: 'cover' lấp đầy (cắt bớt), 'contain' nằm trọn. Ảnh luôn ở giữa ô. */
@@ -182,6 +196,35 @@
     const k = mode === 'cover' ? Math.max(cell.w / iw, cell.h / ih) : Math.min(cell.w / iw, cell.h / ih);
     const w = iw * k, h = ih * k;
     return { x: cell.x + (cell.w - w) / 2, y: cell.y + (cell.h - h) / 2, w, h };
+  };
+
+  /** Vị trí ảnh trong ô khi user đã phóng và dời. view: {z, x, y}, x/y theo cạnh ô.
+      Trả về ô vẽ và view đã kẹp trong giới hạn (ảnh không chạy mất khỏi ô). */
+  collage.place = function (iw, ih, cell, mode, view) {
+    const z = Math.min(5, Math.max(mode === 'contain' ? 0.3 : 1, view.z));
+    const f = collage.fit(iw, ih, cell, mode === 'contain' ? 'contain' : 'cover');
+    const w = f.w * z, h = f.h * z;
+    const lx = Math.abs(w - cell.w) / 2, ly = Math.abs(h - cell.h) / 2;
+    const dx = Math.min(lx, Math.max(-lx, view.x * cell.w)), dy = Math.min(ly, Math.max(-ly, view.y * cell.h));
+    return { x: cell.x + (cell.w - w) / 2 + dx, y: cell.y + (cell.h - h) / 2 + dy, w, h, view: { z, x: dx / cell.w, y: dy / cell.h } };
+  };
+
+  /** Độ góp của từng ảnh khi hòa trộn, lưới w x h, tổng tại mỗi điểm bằng 1.
+      f: nửa bề rộng dải chuyển (điểm lưới). Mép ngoài của khung không mờ. */
+  collage.blendWeights = function (rects, w, h, f) {
+    const ramp = (t) => { const v = Math.min(1, Math.max(0, t)); return v * v * (3 - 2 * v); };
+    const axis = (a, len, n) => Float32Array.from({ length: n }, (_, i) => {
+      const p = i + 0.5, lo = a * n, hi = (a + len) * n;
+      return (a > 1e-6 ? ramp((p - lo + f) / (2 * f)) : 1) * (a + len < 1 - 1e-6 ? ramp((hi + f - p) / (2 * f)) : 1);
+    });
+    const sum = new Float32Array(w * h);
+    const out = rects.map(([x, y, rw, rh]) => {
+      const ax = axis(x, rw, w), ay = axis(y, rh, h), m = new Float32Array(w * h);
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { m[j * w + i] = ax[i] * ay[j]; sum[j * w + i] += m[j * w + i]; }
+      return m;
+    });
+    for (const m of out) for (let i = 0; i < m.length; i++) m[i] /= sum[i] || 1;
+    return out;
   };
 
   FL.collage = collage;
