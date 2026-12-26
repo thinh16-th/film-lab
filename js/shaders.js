@@ -216,9 +216,8 @@ void main(){
   vec2 p = vUv * uRes / max(uRes.x, uRes.y) * 1500.0;
 
   // Làm mờ vùng (trước mọi hiệu ứng để hạt vẫn phủ đều lên vùng mờ)
-  float lensMask = 0.0;
   if (uLensAmt > 0.0) {
-    lensMask = lensAt(vUv);
+    float lensMask = lensAt(vUv);
     vec4 far = texture(uLens, vUv);
     c = mix(c, far.rgb / max(far.a, 0.004), lensMask);
   }
@@ -274,7 +273,7 @@ void main(){
   }
 
   c = clamp(c, 0.0, 1.0);
-  if (uMaskShow > 0.5) c = mix(c, vec3(1.0, 0.25, 0.2), lensMask * 0.45);
+  if (uMaskShow > 0.5) c = mix(c, vec3(1.0, 0.25, 0.2), (1.0 - lensAt(vUv)) * 0.5); // vùng đang chọn
   outColor = vec4(c, 1.0);
 }
 `;

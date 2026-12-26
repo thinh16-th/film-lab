@@ -21,6 +21,7 @@
   };
 
   FL.DEFAULT_RECIPE = {
+    v: 2, // 2: filter và phần chỉnh tay tách riêng
     preset: 'none', strength: 100,
     exposure: 0, contrast: 0, highlights: 0, shadows: 0, fade: 0,
     temp: 0, tint: 0, saturation: 0, vibrance: 0,
@@ -58,6 +59,59 @@
   /* Khung và nền thuộc về bố cục, không thuộc về màu film: đổi preset không đụng tới. */
   FL.FRAME_KEYS = ['frameAspect', 'frameFill', 'frameColor', 'framePad'];
 
+  /* Ba lớp độc lập của một công thức. Filter chỉ mang màu; đổi filter không đụng hai lớp kia. */
+  FL.PARTS = {
+    filter: ['preset', 'strength'],
+    adjust: ['exposure', 'contrast', 'highlights', 'shadows', 'fade', 'temp', 'tint', 'saturation', 'vibrance', 'hsl',
+      'splitShadowHue', 'splitShadowAmt', 'splitHighHue', 'splitHighAmt'],
+    texture: ['grainAmt', 'grainSize', 'grainRough', 'texType', 'texAmt', 'texScale', 'texBlend',
+      'halAmt', 'halThreshold', 'halSpread', 'vignette', 'dust'],
+  };
+  const copy = (v) => JSON.parse(JSON.stringify(v));
+  FL.keysChanged = (r, keys) => keys.some((k) => JSON.stringify(r[k]) !== JSON.stringify(FL.DEFAULT_RECIPE[k]));
+  FL.resetKeys = (r, keys) => { for (const k of keys) r[k] = copy(FL.DEFAULT_RECIPE[k]); };
+  FL.presetById = (id) => FL.PRESETS.find((p) => p.id === id) || null;
+  /** Hạt, quầng, chất liệu đi kèm một filter; chỉ áp khi user bấm. */
+  FL.presetTexture = function (p) {
+    const full = FL.normalizeRecipe(p.recipe), out = {};
+    for (const k of FL.PARTS.texture) out[k] = full[k];
+    return out;
+  };
+
+  const ADD_KEYS = ['exposure', 'contrast', 'highlights', 'shadows', 'fade', 'temp', 'tint', 'vibrance'];
+  /** Gộp filter (theo cường độ) với phần chỉnh tay thành thông số để vẽ. */
+  FL.effective = function (r) {
+    const p = FL.presetById(r.preset), f = p ? p.recipe : {}, k = r.strength / 100;
+    const out = { ...r, hsl: {} };
+    for (const key of ADD_KEYS) out[key] = r[key] + (f[key] || 0) * k;
+    out.fade = Math.min(100, out.fade);
+    // nhân thay vì cộng: filter đen trắng vẫn đen trắng dù kéo bão hòa
+    out.saturation = ((1 + (f.saturation || 0) / 100 * k) * (1 + r.saturation / 100) - 1) * 100;
+    for (const b of FL.HSL_BANDS) out.hsl[b.key] = r.hsl[b.key].map((v, i) => v + ((f.hsl && f.hsl[b.key]) || [0, 0, 0])[i] * k);
+    const d = FL.DEFAULT_RECIPE, hue = (key) => (f[key] === undefined ? d[key] : f[key]);
+    out.splitShadow = [[r.splitShadowHue, r.splitShadowAmt], [hue('splitShadowHue'), (f.splitShadowAmt || 0) * k]];
+    out.splitHigh = [[r.splitHighHue, r.splitHighAmt], [hue('splitHighHue'), (f.splitHighAmt || 0) * k]];
+    return out;
+  };
+
+  /** Công thức lưu từ bản cũ gộp sẵn filter vào thanh trượt: trừ phần filter ra để ảnh không bị áp hai lần. */
+  function migrate(src) {
+    if (src.v === 2 || typeof src.preset !== 'string') return src;
+    const p = FL.presetById(src.preset), f = p ? p.recipe : {}, d = FL.DEFAULT_RECIPE;
+    const k = p ? 1 : (Number.isFinite(src.strength) ? src.strength / 100 : 1);
+    const num = (v) => (Number.isFinite(v) ? v : 0);
+    const out = { ...src, hsl: {} };
+    for (const key of [...ADD_KEYS, 'splitShadowAmt', 'splitHighAmt']) out[key] = (num(src[key]) - (f[key] || 0)) * k;
+    const fs = (f.saturation || 0) / 100;
+    out.saturation = fs <= -1 ? 0 : ((1 + num(src.saturation) / 100) / (1 + fs) - 1) * 100 * k;
+    for (const b of FL.HSL_BANDS) {
+      const a = (src.hsl && src.hsl[b.key]) || [], g = (f.hsl && f.hsl[b.key]) || [0, 0, 0];
+      out.hsl[b.key] = g.map((v, i) => (num(a[i]) - v) * k);
+    }
+    if (!p) { out.preset = d.preset; out.strength = d.strength; }
+    return out;
+  }
+
   const clampNum = (v, range, fallback) => {
     const n = typeof v === 'number' ? v : parseFloat(v);
     if (!Number.isFinite(n)) return fallback;
@@ -66,9 +120,9 @@
 
   /** Trả về recipe đầy đủ và hợp lệ từ bất kỳ input nào. */
   FL.normalizeRecipe = function (input) {
-    const src = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+    const src = migrate((input && typeof input === 'object' && !Array.isArray(input)) ? input : {});
     const d = FL.DEFAULT_RECIPE;
-    const out = {};
+    const out = { v: 2 };
     out.preset = typeof src.preset === 'string' ? src.preset : d.preset;
     for (const k of Object.keys(FL.RANGES)) out[k] = clampNum(src[k], FL.RANGES[k], d[k]);
     for (const k of Object.keys(FL.ENUMS)) out[k] = FL.ENUMS[k].includes(src[k]) ? src[k] : d[k];

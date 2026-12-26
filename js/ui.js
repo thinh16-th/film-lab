@@ -1,4 +1,4 @@
-/* Film Lab — giao diện: danh sách ảnh, 4 tab công cụ (Màu, Bố cục, Cọ, Ghép), thu phóng, xuất. */
+/* Film Lab — giao diện: danh sách ảnh, các tab công cụ, thu phóng, xuất. Tab Ghép nằm ở collage.js. */
 (function () {
   'use strict';
   const FL = window.FL;
@@ -47,37 +47,26 @@
   }
   const makeCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 
-  /* Bảng mô tả tab Màu: thêm thông số = thêm một dòng ở đây. */
-  const GROUPS = [
-    { title: 'Ánh sáng', open: true, items: [
-      ['exposure', 'Phơi sáng'], ['contrast', 'Tương phản'], ['highlights', 'Vùng sáng'],
-      ['shadows', 'Vùng tối'], ['fade', 'Phai màu']] },
-    { title: 'Màu', open: true, items: [
-      ['temp', 'Nhiệt độ'], ['tint', 'Tông màu'], ['saturation', 'Bão hòa'], ['vibrance', 'Độ rực']] },
-    { title: 'HSL', hsl: true },
-    { title: 'Tách tông', items: [
-      ['splitShadowHue', 'Màu vùng tối', 'hue'], ['splitShadowAmt', 'Lượng vùng tối'],
-      ['splitHighHue', 'Màu vùng sáng', 'hue'], ['splitHighAmt', 'Lượng vùng sáng']] },
-    { title: 'Hạt', open: true, items: [
-      ['grainAmt', 'Lượng hạt'], ['grainSize', 'Kích cỡ'], ['grainRough', 'Độ thô']] },
-    { title: 'Chất liệu', open: true, items: [
-      ['texType', 'Kiểu', 'select', { none: 'Không', linen: 'Vải sờn', canvas: 'Canvas', paper: 'Giấy' }],
-      ['texAmt', 'Độ mạnh'], ['texScale', 'Tỉ lệ'],
-      ['texBlend', 'Hòa trộn', 'select', { overlay: 'Overlay', softlight: 'Soft light', multiply: 'Multiply' }]] },
-    { title: 'Hiệu ứng', open: true, items: [
-      ['halAmt', 'Quầng sáng'], ['halThreshold', 'Ngưỡng quầng'], ['halSpread', 'Độ lan quầng'],
-      ['vignette', 'Tối góc'], ['dust', 'Bụi xước']] },
-  ];
   const HSL_PARTS = ['Sắc độ', 'Bão hòa', 'Độ sáng'];
+  const LENS = () => ({ amt: 60, mode: 'brush', size: 50, invert: false });
+  const SIZES = () => ({ blur: 8, erase: 4, paint: 3, hair: 6, warp: 20 }); // đường kính, % cạnh dài
 
   const state = {
-    images: [],      // {file, name, url, recipe, w, h, geo, strokes, lens, eraseVer}
+    images: [],      // {file, name, url, recipe, w, h, geo, strokes, lens, subject, pieces, warp...}
     cur: -1,
     src: null,       // ImageBitmap xem trước của ảnh đang chọn
+    guide: null,     // bản nhỏ của src để cọ bám viền và lấy màu
     m: null,         // ma trận nguồn -> nội dung của lần dựng gần nhất
-    tab: 'color',
-    tool: null,      // null | 'crop' | 'erase' | 'blur'
-    brush: { size: 6, sub: false, show: true },
+    tab: 'filter',
+    tool: null,      // null | 'crop' | 'blur' | 'erase' | 'paint' | 'hair' | 'warp'
+    mode: { brush: 'blur', makeup: 'paint' }, // cọ dùng gần nhất của mỗi tab
+    sizes: SIZES(),
+    brush: { sub: false, show: true, snap: true },
+    paint: { kind: 'lip', color: '#c2263f', opacity: 45, soft: 20, blend: 'multiply', snap: true },
+    hair: { mode: 'piece', color: '#2b1d17', opacity: 95 },
+    hairActive: -1,
+    warp: { mode: 'push', amt: 50 },
+    pick: null,      // đang chờ chạm vào ảnh để lấy màu
     view: { zoom: 1, px: 0, py: 0 },
     cropDraft: null,
     cropAspect: 'free',
@@ -90,6 +79,7 @@
     saved: [],
     sug: null,
     baseCache: { key: '', canvas: null },
+    paintCache: { key: '', n: 0, canvas: null },
     collage: null,   // do collage.js khởi tạo
   };
   const controls = []; // {sync()}
@@ -112,7 +102,8 @@
     s.classList.toggle('err', !!isErr);
     statusBusy = true;
     clearTimeout(statusTimer);
-    if (!sticky) statusTimer = setTimeout(() => { statusBusy = false; idleStatus(); }, isErr ? 9000 : 3000);
+    s.classList.toggle('show', true);
+    if (!sticky) statusTimer = setTimeout(() => { statusBusy = false; s.classList.remove('show'); idleStatus(); }, isErr ? 9000 : 3000);
   }
 
   const curImg = () => state.images[state.cur] || null;
@@ -165,11 +156,40 @@
     return c;
   }
 
+  /** Màu đã tô, tóc và kéo bóp, theo đúng thứ tự: tô -> dán tóc -> kéo bóp (nên tóc cũng nắn được). */
+  function makeupBase(img, base, useCache) {
+    const sw = base.width, sh = base.height;
+    const list = img.strokes.filter((s) => s.tool === 'paint' || s.tool === 'hair');
+    let out = base;
+    if (list.length) {
+      const key = `${img.url}|${sw}|${img.eraseVer}`;
+      let c = useCache ? state.paintCache : null;
+      if (!c || c.key !== key || c.n > list.length) {
+        c = { key, n: 0, canvas: makeCanvas(sw, sh) };
+        c.canvas.getContext('2d').drawImage(base, 0, 0);
+        if (useCache) state.paintCache = c;
+      }
+      const ctx = c.canvas.getContext('2d');
+      for (; c.n < list.length; c.n++) { // chỉ vẽ thêm các nét mới
+        const s = list[c.n];
+        if (s.tool === 'hair') FL.drawHairStroke(ctx, s, sw, sh); else FL.drawPaintStroke(ctx, s, sw, sh, strokePath);
+      }
+      out = c.canvas;
+    }
+    if (img.pieces.length) {
+      const c = makeCanvas(sw, sh), ctx = c.getContext('2d');
+      ctx.drawImage(out, 0, 0);
+      for (const p of img.pieces) FL.drawHairPiece(ctx, p, sw, sh);
+      out = c;
+    }
+    return FL.warpActive(img.warp) ? FL.warpCanvas(out, img.warp) : out;
+  }
+
   function buildStage(img, src, opts) {
     const o = opts || {};
     const sw = src.width, sh = src.height;
     const g = o.cropFull ? { ...img.geo, crop: FULL() } : img.geo;
-    const base = eraseBase(img, src, !!o.cache);
+    const base = makeupBase(img, eraseBase(img, src, !!o.cache), !!o.cache);
     const m = G.matrix(sw, sh, g);
     const cs = G.contentSize(sw, sh, g);
     let content = base;
@@ -181,26 +201,37 @@
       ctx.drawImage(base, 0, 0);
     }
     let mask = null;
-    const blurs = img.strokes.filter((s) => s.tool === 'blur');
-    const subject = img.lens.mode === 'auto' ? img.subject : null;
-    if (subject || (blurs.length && img.lens.mode !== 'center')) {
+    const sel = img.lens.mode === 'brush' ? selectionOf(img) : null;
+    if (sel) { // trắng = mờ, đen = vùng được chọn, giữ nét
+      let flat = makeCanvas(sel.width, sel.height);
+      const fc = flat.getContext('2d');
+      fc.fillStyle = '#fff';
+      fc.fillRect(0, 0, flat.width, flat.height);
+      fc.drawImage(sel, 0, 0);
+      if (FL.warpActive(img.warp)) flat = FL.warpCanvas(flat, img.warp);
       const k = Math.min(1, MASK_MAX / Math.max(cs.w, cs.h));
       mask = makeCanvas(Math.max(1, Math.round(cs.w * k)), Math.max(1, Math.round(cs.h * k)));
       const ctx = mask.getContext('2d');
-      ctx.fillStyle = '#000';
+      ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, mask.width, mask.height);
-      if (subject) { // mờ mọi chỗ trừ chủ thể; nét cọ bên dưới sửa thêm lên trên
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, mask.width, mask.height);
-        ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], k * m[4], k * m[5]);
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(subject, 0, 0, sw, sh);
-      }
-      ctx.filter = `blur(${Math.max(1, Math.max(mask.width, mask.height) * 0.006).toFixed(1)}px)`;
       ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], k * m[4], k * m[5]);
-      for (const s of blurs) { ctx.strokeStyle = s.sub ? '#000' : '#fff'; strokePath(ctx, s, sw, sh); }
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(flat, 0, 0, sw, sh);
     }
     return { content, mask, m };
+  }
+
+  const hasSelection = (img) => !!img.subject || img.strokes.some((s) => s.tool === 'blur' && !s.sub);
+  function selectionOf(img) {
+    if (!hasSelection(img)) return null;
+    if (!img.sel) img.sel = FL.composeSelection(img.gw, img.gh, img.subject, img.strokes.filter((s) => s.tool === 'blur'));
+    return img.sel;
+  }
+
+  let rebuildRaf = 0;
+  /** Dựng lại nhiều nhất một lần mỗi khung hình, dùng khi đang kéo. */
+  function queueRebuild() {
+    if (!rebuildRaf) rebuildRaf = requestAnimationFrame(() => { rebuildRaf = 0; rebuild(); });
   }
 
   /** Dựng lại ảnh nội dung của ảnh đang chọn rồi vẽ. Gọi khi bố cục hoặc nét cọ đổi. */
@@ -234,8 +265,7 @@
   }
 
   function isEdited(img) {
-    const same = JSON.stringify({ ...img.recipe, preset: 0 }) === JSON.stringify({ ...FL.DEFAULT_RECIPE, preset: 0 });
-    return !same || !G.isIdentity(img.geo) || img.strokes.length > 0 || img.lens.mode === 'center' || (img.lens.mode === 'auto' && !!img.subject);
+    return Object.values(TAB_PARTS).some((p) => p.used(img));
   }
 
   /* ---------- Thu phóng và kéo ảnh ---------- */
@@ -263,6 +293,7 @@
     $('zoomLabel').textContent = `${Math.round(state.view.zoom * 100)}%`;
     updateCropBox();
     if (collage) collage.placeBox();
+    placeHairBox();
     updateCursor();
   }
 
@@ -295,8 +326,11 @@
           file: f, name: f.name, url: URL.createObjectURL(f),
           recipe: FL.normalizeRecipe(null), w: bmp.width, h: bmp.height,
           geo: G.defaults(), strokes: [], eraseVer: 0,
-          subject: null, // vùng chủ thể do model nhận diện, theo toạ độ ảnh gốc
-          lens: { amt: 60, mode: 'brush', size: 50, invert: false },
+          subject: null,             // vùng chủ thể do model nhận diện, theo toạ độ ảnh gốc
+          sel: null,                 // vùng chọn đã gộp, dựng lại khi null
+          pieces: [],                // mẫu tóc đã dán
+          warp: null, warpHist: [],  // lưới kéo bóp và các bước để hoàn tác
+          lens: LENS(),
         });
         bmp.close();
       } catch (e) {
@@ -346,11 +380,22 @@
       if (token !== selectToken) { bmp.close(); return; }
       if (state.src) state.src.close();
       state.src = bmp;
+      state.src = bmp;
       state.baseCache = { key: '', canvas: null };
+      state.paintCache = { key: '', n: 0, canvas: null };
+      const k = Math.min(1, MASK_MAX / Math.max(bmp.width, bmp.height));
+      state.guide = makeCanvas(Math.max(1, Math.round(bmp.width * k)), Math.max(1, Math.round(bmp.height * k)));
+      const gx = state.guide.getContext('2d', { willReadFrequently: true });
+      gx.imageSmoothingQuality = 'high';
+      gx.drawImage(bmp, 0, 0, state.guide.width, state.guide.height);
+      img.gw = state.guide.width; img.gh = state.guide.height;
+      state.hairActive = -1;
+      state.pick = null;
       computeSuggest();
       syncAll();
       state.view = { zoom: 1, px: 0, py: 0 };
       rebuild();
+      drawFilterThumbs();
     } catch (e) {
       status(`Không mở được ${img.name}: ${e.message}`, true);
     }
@@ -388,11 +433,19 @@
       ]));
     });
     $('count').textContent = `${state.images.length} ảnh`;
+    $('count').classList.toggle('many', state.images.length > 1);
     markThumbs();
   }
 
+  const marks = []; // cập nhật dấu "đã chỉnh" và các nút xoá riêng
+  function syncParts() {
+    for (const f of marks) f();
+    const img = curImg();
+    for (const b of document.querySelectorAll('.tab')) b.classList.toggle('used', !!img && !!TAB_PARTS[b.dataset.tab] && TAB_PARTS[b.dataset.tab].used(img));
+  }
   function markThumbs() {
     idleStatus();
+    syncParts();
     const inCollage = state.tab === 'collage';
     [...$('thumbs').children].forEach((t, i) => {
       const img = state.images[i];
@@ -488,60 +541,206 @@
   const hint = (text) => el('p', { class: 'hint', 'data-help': '', text }); // chỉ hiện khi bật Hướng dẫn
   const note = (text) => el('p', { class: 'hint lead', text });
 
-  /* ---------- Tab Màu ---------- */
-  function buildColorTab() {
-    const panel = $('panel-color');
-    const D = FL.DEFAULT_RECIPE;
+  /* ---------- Khung chung của các tab: tiêu đề + nút xoá riêng ---------- */
+  /** Mỗi tab là một phần độc lập: used = có đang dùng không, clear = đưa riêng phần đó về gốc. */
+  const TAB_PARTS = {
+    filter: { used: (i) => i.recipe.preset !== 'none', clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.filter) },
+    adjust: { used: (i) => FL.keysChanged(i.recipe, FL.PARTS.adjust), clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.adjust) },
+    texture: { used: (i) => TEXTURE_ON(i.recipe), clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.texture) },
+    brush: { used: (i) => TAB_MODES.brush.some((t) => toolUsed(i, t)), clear: () => TAB_MODES.brush.forEach(clearTool) },
+    makeup: { used: (i) => TAB_MODES.makeup.some((t) => toolUsed(i, t)), clear: () => TAB_MODES.makeup.forEach(clearTool) },
+    layout: { used: (i) => !G.isIdentity(i.geo) || FL.keysChanged(i.recipe, FL.FRAME_KEYS),
+      clear: (i) => { exitCrop(false); i.geo = G.defaults(); FL.resetKeys(i.recipe, FL.FRAME_KEYS); } },
+  };
+  const TEXTURE_ON = (r) => r.grainAmt > 0 || r.texType !== 'none' || r.halAmt > 0 || r.vignette > 0 || r.dust > 0;
 
-    // Gợi ý theo ảnh
-    const sugBox = el('div');
-    controls.push({ sync: () => {
-      sugBox.replaceChildren();
-      const s = state.sug;
-      if (!curImg() || !s) { sugBox.append(note('Nạp ảnh để xem gợi ý.')); return; }
-      sugBox.append(note(s.desc));
-      if (s.auto) sugBox.append(button('Tự chỉnh ánh sáng và màu', () => {
-        Object.assign(recipe(), s.auto);
-        syncAll(); onChange();
-      }, 'wide'));
-      const list = el('div', { class: 'sug' });
-      for (const p of s.picks) {
-        const preset = FL.PRESETS.find((x) => x.id === p.id);
-        if (!preset) continue;
-        list.append(el('button', { class: 'btn', onclick: () => applyPreset(preset) },
-          [el('b', { text: preset.name }), el('span', { text: p.why })]));
-      }
-      sugBox.append(list);
-    } });
-    panel.append(section('Gợi ý cho ảnh này', true, [sugBox]));
+  function panelHead(panel, tab, title, clearText) {
+    const b = button(clearText, () => {
+      const img = curImg();
+      if (!img) return;
+      TAB_PARTS[tab].clear(img);
+      syncAll();
+      geoChanged();
+    }, 'small clear');
+    marks.push(() => { b.disabled = !curImg() || !TAB_PARTS[tab].used(curImg()); });
+    b.title = `Đưa phần ${title} về gốc, các phần khác giữ nguyên`;
+    panel.append(el('div', { class: 'panelHead' }, [el('h2', { text: title }), b]));
+  }
 
-    // Preset theo nhóm
-    const grid = el('div', { class: 'presets' });
-    const presetBtns = new Map();
-    for (const cat of FL.PRESET_CATS) {
-      grid.append(el('div', { class: 'catTitle', text: cat.name }));
-      for (const p of FL.PRESETS.filter((x) => x.cat === cat.id)) {
-        const b = button(p.name, () => applyPreset(p));
-        presetBtns.set(p.id, b);
-        grid.append(b);
-      }
+  /** Các mục trong một tab. Máy tính: xếp dọc, thấy hết. Điện thoại: dải nút ngang, mỗi lần mở một mục.
+      page: {title, nodes, changed(img), reset(img), value(img) + max | face} */
+  function buildPages(panel, pages, action) {
+    const strip = el('div', { class: 'strip', role: 'group', 'aria-label': 'Chọn mục' });
+    const items = [];
+    const show = (k) => items.forEach((it, i) => { it.page.classList.toggle('on', i === k); it.btn.setAttribute('aria-pressed', i === k ? 'true' : 'false'); });
+    if (action) {
+      const run = [el('button', { class: 'btn wide action', text: action.text, onclick: action.run }),
+        el('button', { class: 'dial', onclick: action.run }, [el('i', { text: '✦' }), el('span', { text: action.short })])];
+      marks.push(() => run.forEach((b) => { b.disabled = !action.ready(); }));
+      panel.append(run[0]);
+      strip.append(run[1]);
     }
+    pages.forEach((p, k) => {
+      const face = el('i', { text: p.face || '0' });
+      const btn = el('button', { class: 'dial ' + (p.cls || ''), onclick: () => show(k) }, [face, el('span', { text: p.title })]);
+      const back = el('button', { class: 'back', text: 'Về gốc', 'aria-label': `Đưa ${p.title} về gốc`, onclick: () => { const i = curImg(); if (i) { p.reset(i); syncAll(); } } });
+      marks.push(() => {
+        const img = curImg(), on = !!img && p.changed(img);
+        back.style.visibility = on ? 'visible' : 'hidden';
+        btn.classList.toggle('changed', on);
+        if (!p.value) return;
+        const v = img ? p.value(img) : 0;
+        face.textContent = String(v);
+        face.style.setProperty('--p', `${Math.abs(v) / (p.max || 100) * 360}deg`);
+      });
+      const page = el('section', { class: 'page' }, [el('div', { class: 'pageHead' }, [el('h3', { text: p.title }), back]), ...p.nodes]);
+      items.push({ page, btn });
+      strip.append(btn);
+      panel.append(page);
+    });
+    panel.append(strip);
+    show(0);
+  }
+
+  const param = (key, label, kind) => sliderRow(label, FL.RANGES[key], () => FL.DEFAULT_RECIPE[key], (r) => r[key], (r, v) => { r[key] = v; }, { kind });
+  /** Mục gắn với một nhóm trường của công thức. */
+  const recipePage = (title, keys, nodes, main, more) => ({ title, nodes,
+    changed: (i) => FL.keysChanged(i.recipe, keys),
+    reset: (i) => { FL.resetKeys(i.recipe, keys); onChange(); },
+    ...(main ? { value: (i) => i.recipe[main] } : {}), ...(more || {}) });
+
+  /* ---------- Tab Filter ---------- */
+  const THUMB = 132;
+  const filterTiles = []; // {id, canvas, btn}
+  let thumbEngine = null, thumbFor = null, thumbTimer = 0;
+  /** Ảnh thu nhỏ của chính ảnh đang mở, qua từng filter. Vẽ bằng engine riêng, chia nhỏ để không giật. */
+  function drawFilterThumbs() {
+    if (!state.src || state.tab !== 'filter' || thumbFor === state.src) return;
+    clearTimeout(thumbTimer);
+    const src = state.src, side = Math.min(src.width, src.height), c = makeCanvas(THUMB, THUMB), ctx = c.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(src, (src.width - side) / 2, (src.height - side) / 2, side, side, 0, 0, THUMB, THUMB);
+    try {
+      if (!thumbEngine) thumbEngine = new FL.Engine(makeCanvas(1, 1));
+      thumbEngine.setImage(c);
+    } catch (e) { return; } // thiếu bộ nhớ GPU: vẫn dùng được filter, chỉ không có ảnh mẫu
+    thumbFor = src;
+    const queue = filterTiles.slice();
+    const step = () => {
+      if (thumbFor !== src) return;
+      for (const t of queue.splice(0, 6)) {
+        thumbEngine.render(FL.normalizeRecipe({ v: 2, preset: t.id }), {});
+        t.canvas.getContext('2d').drawImage(thumbEngine.canvas, 0, 0);
+      }
+      if (queue.length) thumbTimer = setTimeout(step, 0);
+    };
+    step();
+  }
+  function filterTile(id, name) {
+    const canvas = makeCanvas(THUMB, THUMB);
+    const btn = el('button', { class: 'tile', title: name, onclick: () => applyPreset(id) }, [canvas, el('span', { text: name })]);
+    const t = { id, canvas, btn };
+    filterTiles.push(t);
+    return t;
+  }
+
+  function buildFilterTab() {
+    const panel = $('panel-filter');
+    panelHead(panel, 'filter', 'Filter', 'Bỏ filter');
+    const chips = el('div', { class: 'catChips' }), strip = el('div', { class: 'filters' });
+    const jump = (node, b) => {
+      panel.classList.remove('show-mine');
+      for (const c of chips.children) c.setAttribute('aria-pressed', c === b ? 'true' : 'false');
+      strip.scrollTo({ left: node.offsetLeft - strip.offsetLeft - 12, behavior: 'smooth' });
+    };
+    const group = (name, tiles) => {
+      const g = el('div', { class: 'fgroup' }, [el('div', { class: 'catTitle', text: name }), ...tiles.map((t) => t.btn)]);
+      const b = el('button', { class: 'chip', text: name, onclick: () => jump(g, b) });
+      chips.append(b);
+      strip.append(g);
+      return g;
+    };
+    const none = filterTile('none', 'Ảnh gốc'), picks = [0, 1, 2, 3].map(() => filterTile('none', ''));
+    group('Hợp ảnh này', [none, ...picks]);
+    controls.push({ sync: () => {
+      const s = state.sug;
+      picks.forEach((t, i) => {
+        const p = curImg() && s && s.picks[i] ? FL.presetById(s.picks[i].id) : null;
+        t.btn.style.display = p ? '' : 'none';
+        if (!p) return;
+        if (t.id !== p.id) t.canvas.getContext('2d').clearRect(0, 0, THUMB, THUMB);
+        t.id = p.id;
+        t.btn.title = s.picks[i].why;
+        t.btn.lastChild.textContent = p.name;
+      });
+    } });
+    for (const cat of FL.PRESET_CATS) group(cat.name, FL.PRESETS.filter((p) => p.cat === cat.id).map((p) => filterTile(p.id, p.name)));
+    const mineChip = el('button', { class: 'chip', text: 'Của tôi', onclick: () => {
+      for (const c of chips.children) c.setAttribute('aria-pressed', c === mineChip ? 'true' : 'false');
+      panel.classList.add('show-mine');
+    } });
+    chips.append(mineChip);
     controls.push({ sync: () => {
       const r = recipe();
-      for (const [id, b] of presetBtns) { b.classList.toggle('on', !!r && r.preset === id); b.disabled = !r; }
+      for (const t of filterTiles) { t.btn.setAttribute('aria-pressed', r && r.preset === t.id ? 'true' : 'false'); t.btn.disabled = !r; }
     } });
-    panel.append(section(`Preset film (${FL.PRESETS.length})`, true, [
-      sliderRow('Cường độ', FL.RANGES.strength, () => D.strength, (r) => r.strength, (r, v) => { r.strength = v; }),
-      grid,
-    ]));
+    const strength = sliderRow('Cường độ', FL.RANGES.strength, () => 100, (r) => r.strength, (r, v) => { r.strength = v; },
+      { target: () => (recipe() && recipe().preset !== 'none' ? recipe() : null) });
+    strength.classList.add('strength');
+    panel.append(chips, strength, strip, buildMine(), hint('Filter chỉ đổi màu, không đụng phần Chỉnh và Chất liệu.'));
+  }
 
-    for (const g of GROUPS) {
-      if (g.hsl) { panel.append(buildHsl()); continue; }
-      panel.append(section(g.title, g.open, g.items.map(([key, label, kind, options]) => (kind === 'select'
-        ? selectRow(label, options, (r) => r[key], (r, v) => { r[key] = v; })
-        : sliderRow(label, FL.RANGES[key], () => D[key], (r) => r[key], (r, v) => { r[key] = v; }, { kind })))));
-    }
-    panel.append(buildMine());
+  function applyPreset(id) {
+    const r = recipe();
+    if (!r) return;
+    if (id === 'none') FL.resetKeys(r, FL.PARTS.filter);
+    else r.preset = id;
+    syncAll();
+    onChange();
+  }
+
+  /* ---------- Tab Chỉnh ---------- */
+  function buildAdjustTab() {
+    const panel = $('panel-adjust');
+    panelHead(panel, 'adjust', 'Chỉnh thông số', 'Xoá phần chỉnh');
+    const one = (key, label) => recipePage(label, [key], [param(key, label)], key);
+    const split = ['splitShadowHue', 'splitShadowAmt', 'splitHighHue', 'splitHighAmt'];
+    buildPages(panel, [
+      one('exposure', 'Phơi sáng'), one('contrast', 'Tương phản'), one('highlights', 'Vùng sáng'), one('shadows', 'Vùng tối'), one('fade', 'Phai màu'),
+      one('temp', 'Nhiệt độ'), one('tint', 'Tông màu'), one('saturation', 'Bão hòa'), one('vibrance', 'Độ rực'),
+      recipePage('Từng màu', ['hsl'], buildHsl(), null, { cls: 'hsl', face: ' ' }),
+      recipePage('Tách tông', split, [param('splitShadowHue', 'Màu vùng tối', 'hue'), param('splitShadowAmt', 'Lượng vùng tối'),
+        param('splitHighHue', 'Màu vùng sáng', 'hue'), param('splitHighAmt', 'Lượng vùng sáng')], null, { cls: 'split', face: ' ' }),
+    ], { text: 'Tự chỉnh sáng và màu', short: 'Tự động', ready: () => !!recipe() && !!state.sug, run: () => {
+      if (!state.sug.auto) { status('Ảnh đã cân bằng, không cần chỉnh.'); return; }
+      Object.assign(recipe(), state.sug.auto);
+      syncAll(); onChange();
+      status(state.sug.desc);
+    } });
+    panel.classList.add('singles');
+  }
+
+  /* ---------- Tab Chất liệu ---------- */
+  function buildTextureTab() {
+    const panel = $('panel-texture');
+    panelHead(panel, 'texture', 'Chất liệu', 'Xoá chất liệu');
+    const texRows = [param('texAmt', 'Độ mạnh'), param('texScale', 'Tỉ lệ'),
+      selectRow('Hòa trộn', { overlay: 'Rõ (Overlay)', softlight: 'Dịu (Soft light)', multiply: 'Sẫm (Multiply)' }, (r) => r.texBlend, (r, v) => { r.texBlend = v; })];
+    controls.push({ sync: () => { const on = recipe() && recipe().texType !== 'none'; texRows.forEach((n) => { n.style.display = on ? '' : 'none'; }); } });
+    buildPages(panel, [
+      recipePage('Hạt film', ['grainAmt', 'grainSize', 'grainRough'], [param('grainAmt', 'Lượng hạt'), param('grainSize', 'Kích cỡ'), param('grainRough', 'Độ thô')], 'grainAmt'),
+      recipePage('Vải, giấy', ['texType', 'texAmt', 'texScale', 'texBlend'], [
+        seg('Kiểu bề mặt', { none: 'Không', linen: 'Vải sờn', canvas: 'Canvas', paper: 'Giấy' }, () => (recipe() || FL.DEFAULT_RECIPE).texType, (v) => { recipe().texType = v; onChange(); }),
+        ...texRows], null, { value: (i) => (i.recipe.texType === 'none' ? 0 : i.recipe.texAmt) }),
+      recipePage('Quầng sáng', ['halAmt', 'halThreshold', 'halSpread'], [param('halAmt', 'Độ mạnh'), param('halThreshold', 'Ngưỡng'), param('halSpread', 'Độ lan')], 'halAmt'),
+      recipePage('Tối góc', ['vignette'], [param('vignette', 'Độ tối')], 'vignette'),
+      recipePage('Bụi xước', ['dust'], [param('dust', 'Lượng bụi')], 'dust'),
+    ], { text: 'Dùng hạt và quầng hợp filter đang chọn', short: 'Theo filter', ready: () => !!recipe() && recipe().preset !== 'none', run: () => {
+      const p = FL.presetById(recipe().preset);
+      Object.assign(recipe(), FL.presetTexture(p));
+      syncAll(); onChange();
+      status(`Đã thêm chất liệu của ${p.name}.`);
+    } });
   }
 
   function buildHsl() {
@@ -560,20 +759,8 @@
         btn.classList.toggle('changed', !!r && r.hsl[k].some((v) => v !== 0));
       }
     } });
-    return section('HSL', false, [bands, ...HSL_PARTS.map((label, j) => sliderRow(label, [-100, 100], () => 0,
-      (r) => r.hsl[state.band][j], (r, v) => { r.hsl[state.band][j] = v; }))]);
-  }
-
-  function applyPreset(p) {
-    const img = curImg();
-    if (!img) return;
-    // Preset thay toàn bộ phần màu và hiệu ứng; giữ Cường độ và khung.
-    const full = FL.normalizeRecipe(p.recipe);
-    for (const k of ['strength', ...FL.FRAME_KEYS]) full[k] = img.recipe[k];
-    full.preset = p.id;
-    img.recipe = full;
-    syncAll();
-    onChange();
+    return [bands, ...HSL_PARTS.map((label, j) => sliderRow(label, [-100, 100], () => 0,
+      (r) => r.hsl[state.band][j], (r, v) => { r.hsl[state.band][j] = v; }))];
   }
 
   /* ---------- Công thức của tôi ---------- */
@@ -637,10 +824,12 @@
       importInput,
     ]);
     renderMine();
-    return section('Công thức của tôi', true, [
+    const box = section('Công thức của tôi', true, [
       el('div', { class: 'saveRow' }, [name, save]), mineList, tools,
-      hint('Công thức lưu trong trình duyệt này. Xuất JSON để giữ lâu dài hoặc chuyển máy.'),
+      hint('Lưu cả filter, chỉnh và chất liệu. Công thức nằm trong trình duyệt này; Xuất JSON để giữ lâu dài hoặc chuyển máy.'),
     ]);
+    box.classList.add('mineBox');
+    return box;
   }
 
   function renderMine() {
@@ -727,8 +916,9 @@
   function buildLayoutTab() {
     const panel = $('panel-layout');
     const D = FL.DEFAULT_RECIPE;
+    panelHead(panel, 'layout', 'Bố cục', 'Xoá bố cục');
 
-    const cropStart = button('Cắt ảnh (crop)', enterCrop, 'wide');
+    const cropStart = button('Bắt đầu cắt', enterCrop, 'wide');
     const cropTools = el('div', null, [
       selectRow('Tỉ lệ cắt', Object.assign({ free: 'Tự do', orig: 'Theo ảnh gốc' }, Object.fromEntries(ASPECTS.map((a) => [a, a]))),
         () => state.cropAspect, (t, v) => { state.cropAspect = v; },
@@ -740,70 +930,74 @@
       el('div', { class: 'btnRow' }, [button('Áp dụng', () => exitCrop(true), 'primary'), button('Huỷ', () => exitCrop(false))]),
       hint('Kéo góc để đổi kích thước, kéo bên trong để dời ô cắt.'),
     ]);
+    const rotBtns = [button('↺ Trái', () => rotate(-1)), button('↻ Phải', () => rotate(1)),
+      button('⇋ Ngang', () => flip('H')), button('⇅ Dọc', () => flip('V'))];
     controls.push({ sync: () => {
       const on = state.tool === 'crop';
       cropStart.style.display = on ? 'none' : '';
       cropTools.style.display = on ? '' : 'none';
       cropStart.disabled = !curImg();
+      rotBtns.forEach((b) => { b.disabled = !curImg(); });
     } });
+    const done = () => { syncAll(); geoChanged(); };
+    const cropped = (g) => g.crop.w < 1 || g.crop.h < 1;
+    const frame = (i) => FL.keysChanged(i.recipe, FL.FRAME_KEYS);
 
-    const rotBtns = [button('↺ Trái 90°', () => rotate(-1)), button('↻ Phải 90°', () => rotate(1)),
-      button('⇋ Lật ngang', () => flip('H')), button('⇅ Lật dọc', () => flip('V'))];
-    controls.push({ sync: () => rotBtns.forEach((b) => { b.disabled = !curImg(); }) });
-
-    panel.append(section('Xoay và cắt', true, [
-      el('div', { class: 'btnRow' }, rotBtns.slice(0, 2)),
-      el('div', { class: 'btnRow' }, rotBtns.slice(2)),
-      sliderRow('Nắn thẳng', [-45, 45], () => 0, (g) => g.angle, (g, v) => { g.angle = v; }, { target: geoOf, after: geoChanged }),
-      cropStart, cropTools,
-    ]));
-
-    panel.append(section('Khung và nền', true, [
-      selectRow('Khung', Object.assign({ none: 'Không (giữ tỉ lệ ảnh)' }, Object.fromEntries(ASPECTS.map((a) => [a, a]))),
-        (r) => r.frameAspect, (r, v) => { r.frameAspect = v; }),
-      selectRow('Nền', { blur: 'Mờ từ chính ảnh', color: 'Một màu', gradient: 'Dải màu lấy từ ảnh' },
-        (r) => r.frameFill, (r, v) => { r.frameFill = v; }),
-      colorRow('Màu nền', (r) => r.frameColor, (r, v) => { r.frameColor = v; r.frameFill = 'color'; syncAll(); }),
-      sliderRow('Lề', FL.RANGES.framePad, () => D.framePad, (r) => r.framePad, (r, v) => { r.framePad = v; }),
-      hint('Ảnh không đúng tỉ lệ khung sẽ nằm trọn trong khung, phần thừa được lấp bằng nền. Khung tạm ẩn khi đang cắt hoặc dùng cọ.'),
-    ]));
-
-    const reset = button('Đặt lại bố cục', () => {
-      const img = curImg();
-      if (!img) return;
-      exitCrop(false);
-      img.geo = G.defaults();
-      for (const k of FL.FRAME_KEYS) img.recipe[k] = D[k];
-      syncAll(); geoChanged();
-    }, 'wide');
-    controls.push({ sync: () => { reset.disabled = !curImg(); } });
-    panel.append(el('div', { class: 'pad' }, [reset]));
+    buildPages(panel, [
+      { title: 'Cắt', face: '✂', nodes: [cropStart, cropTools], changed: (i) => cropped(i.geo), reset: (i) => { exitCrop(false); i.geo.crop = FULL(); done(); } },
+      { title: 'Xoay, lật', face: '↻', nodes: [el('div', { class: 'btnRow four' }, rotBtns)], changed: (i) => i.geo.rot !== 0 || i.geo.flipH || i.geo.flipV,
+        reset: (i) => { exitCrop(false); Object.assign(i.geo, { rot: 0, flipH: false, flipV: false, crop: FULL() }); done(); } },
+      { title: 'Nắn thẳng', value: (i) => i.geo.angle, max: 45, nodes: [
+        sliderRow('Góc', [-45, 45], () => 0, (g) => g.angle, (g, v) => { g.angle = v; }, { target: geoOf, after: geoChanged })],
+        changed: (i) => i.geo.angle !== 0, reset: (i) => { i.geo.angle = 0; done(); } },
+      { title: 'Khung, nền', face: '▣', nodes: [
+        selectRow('Khung', Object.assign({ none: 'Không (giữ tỉ lệ ảnh)' }, Object.fromEntries(ASPECTS.map((a) => [a, a]))),
+          (r) => r.frameAspect, (r, v) => { r.frameAspect = v; }),
+        selectRow('Nền', { blur: 'Mờ từ chính ảnh', color: 'Một màu', gradient: 'Dải màu lấy từ ảnh' },
+          (r) => r.frameFill, (r, v) => { r.frameFill = v; }),
+        colorRow('Màu nền', (r) => r.frameColor, (r, v) => { r.frameColor = v; r.frameFill = 'color'; syncAll(); }),
+        sliderRow('Lề', FL.RANGES.framePad, () => D.framePad, (r) => r.framePad, (r, v) => { r.framePad = v; }),
+        hint('Ảnh không đúng tỉ lệ khung sẽ nằm trọn trong khung, phần thừa được lấp bằng nền.')],
+        changed: frame, reset: (i) => { FL.resetKeys(i.recipe, FL.FRAME_KEYS); done(); } },
+    ]);
   }
 
-  /* ---------- Tab Cọ: bút xóa và làm mờ nền ---------- */
-  function setTool(t) {
-    if (state.tool === 'crop') exitCrop(false);
-    state.tool = state.tool === t ? null : t;
+  /* ---------- Tab có nhiều cọ: Cọ (nền mờ, xoá vật) và Make up (tô màu, tóc, kéo bóp) ---------- */
+  function setMode(tab, id) {
+    state.mode[tab] = id;
+    state.tool = id;
+    state.pick = null;
+    state.hairActive = -1;
     syncAll();
     scheduleRender();
+    placeHairBox();
     updateCursor();
   }
-  function undoStroke(tool) {
+  function undoTool(tool) {
     const img = curImg();
     if (!img) return;
-    for (let i = img.strokes.length - 1; i >= 0; i--) {
-      if (img.strokes[i].tool === tool) { img.strokes.splice(i, 1); break; }
+    if (tool === 'warp') { if (img.warpHist.length) img.warp.d = img.warpHist.pop(); }
+    else {
+      for (let i = img.strokes.length - 1; i >= 0; i--) if (img.strokes[i].tool === tool) { img.strokes.splice(i, 1); break; }
+      touchStrokes(img);
     }
-    if (tool === 'erase') img.eraseVer++;
+    syncAll();
     geoChanged();
   }
-  function clearStrokes(tool) {
+  function touchStrokes(img) { img.eraseVer++; img.sel = null; }
+  function clearTool(tool) {
     const img = curImg();
     if (!img) return;
     img.strokes = img.strokes.filter((s) => s.tool !== tool);
-    if (tool === 'erase') img.eraseVer++;
-    geoChanged();
+    if (tool === 'blur') { img.subject = null; img.lens = LENS(); }
+    if (tool === 'hair') { img.pieces = []; state.hairActive = -1; }
+    if (tool === 'warp') { img.warp = null; img.warpHist = []; }
+    touchStrokes(img);
   }
+  const toolUsed = (img, tool) => img.strokes.some((s) => s.tool === tool)
+    || (tool === 'blur' && (!!img.subject || img.lens.mode === 'center'))
+    || (tool === 'hair' && img.pieces.length > 0)
+    || (tool === 'warp' && FL.warpActive(img.warp));
   const lensOf = () => (curImg() ? curImg().lens : null);
 
   /** Tìm chủ thể của ảnh đang chọn rồi làm mờ phần còn lại. */
@@ -820,14 +1014,16 @@
     status(local || state.detected ? 'Đang nhận diện chủ thể…' : 'Đang tải model (59 MB, chỉ lần đầu)…', false, true);
     try {
       const found = await FL.detect.run(state.src);
-      if (!found) { status('Không thấy chủ thể rõ ràng trong ảnh này. Hãy chọn vùng bằng cọ.', true); return; }
+      if (!found) { status('Không thấy chủ thể rõ ràng trong ảnh này. Hãy chọn bằng cọ.', true); return; }
       state.detected = true;
       img.subject = found;
-      img.lens.mode = 'auto';
+      img.sel = null;
+      img.lens.mode = 'brush';
       img.lens.invert = false;
+      state.brush.show = false;
       if (img === curImg()) rebuild();
       markThumbs();
-      status('Đã nhận diện. Dùng cọ để sửa chỗ chưa đúng.');
+      status('Đã nhận diện. Tô Thêm hoặc Bớt để sửa viền.');
     } catch (e) {
       status(`Không nhận diện được: ${e.message}`, true);
     } finally {
@@ -836,94 +1032,269 @@
     }
   }
 
-  function buildBrushTab() {
-    const panel = $('panel-brush');
-    const bErase = button('Bút xóa', () => setTool('erase'));
-    const bBlur = button('Cọ làm mờ', () => setTool('blur'));
-    controls.push({ sync: () => {
-      bErase.classList.toggle('on', state.tool === 'erase');
-      bBlur.classList.toggle('on', state.tool === 'blur');
-      bErase.disabled = bBlur.disabled = !curImg();
-    } });
-    panel.append(section('Cọ', true, [
-      el('div', { class: 'btnRow' }, [bErase, bBlur]),
-      sliderRow('Kích cỡ cọ', [1, 30], () => 6, (b) => b.size, (b, v) => { b.size = v; }, { target: () => state.brush, after: updateCursor }),
-      hint('Bấm lại nút cọ để tắt. Lăn chuột để thu phóng, giữ phím cách rồi kéo để dời ảnh. Phím [ và ] đổi cỡ cọ, Ctrl+Z hoàn tác nét vừa tô.'),
-    ]));
+  /** Hàng nút chọn một trong nhiều. */
+  function seg(label, options, get, set, cls) {
+    const btns = Object.entries(options).map(([id, text]) => {
+      const b = el('button', { text, onclick: () => { set(id); syncAll(); } });
+      return [id, b];
+    });
+    controls.push({ sync: () => { const v = get(); for (const [id, b] of btns) { b.setAttribute('aria-pressed', id === v ? 'true' : 'false'); b.disabled = !curImg(); } } });
+    return el('div', { class: 'seg ' + (cls || ''), role: 'group', 'aria-label': label }, btns.map(([, b]) => b));
+  }
+  const sizeRow = (tool) => sliderRow('Cỡ cọ', [1, 40], () => SIZES()[tool], (s) => s[tool], (s, v) => { s[tool] = v; }, { target: () => (curImg() ? state.sizes : null), after: updateCursor });
 
-    panel.append(section('Bút xóa', true, [
-      el('div', { class: 'btnRow' }, [button('Hoàn tác nét', () => undoStroke('erase')), button('Bỏ hết nét xóa', () => clearStrokes('erase'))]),
-      hint('Tô lên chi tiết cần xóa; vùng tô được lấp bằng màu xung quanh. Hợp với chi tiết nhỏ trên nền đơn giản (trời, tường, da, mặt nước). Trên nền nhiều hoạ tiết sẽ để lại vệt mờ.'),
-    ]));
+  const pair = (a, b) => el('div', { class: 'pair' }, [a, b]);
 
-    const subBtns = [button('Tô vùng mờ', () => { state.brush.sub = false; syncAll(); }), button('Xoá bớt vùng', () => { state.brush.sub = true; syncAll(); })];
-    controls.push({ sync: () => { subBtns[0].classList.toggle('on', !state.brush.sub); subBtns[1].classList.toggle('on', state.brush.sub); } });
-    const detectBtn = button('Tự nhận diện chủ thể', detectSubject, 'primary wide');
-    controls.push({ sync: () => {
-      detectBtn.disabled = !curImg() || state.busy || !!state.detecting;
-      detectBtn.textContent = state.detecting ? 'Đang nhận diện…' : 'Tự nhận diện chủ thể';
+  /** Bảng màu theo ngữ cảnh + chọn màu tự do + lấy màu từ ảnh. */
+  function paletteRow(colors, get, set) {
+    const inp = el('input', { type: 'color', 'aria-label': 'Chọn màu khác' });
+    inp.addEventListener('input', () => set(inp.value));
+    const box = el('div', { class: 'swatches' });
+    const pick = el('button', { class: 'btn small', text: 'Lấy từ ảnh', title: 'Bấm rồi chạm vào chỗ có màu cần lấy', onclick: () => {
+      state.pick = state.pick ? null : set;
+      if (state.pick) status('Chạm vào ảnh để lấy màu.', false);
+      syncAll(); updateCursor();
     } });
-    panel.append(section('Làm mờ nền', true, [
-      detectBtn,
-      selectRow('Chọn vùng', { auto: 'Chủ thể nhận diện được', brush: 'Tô bằng cọ', center: 'Giữ rõ vùng giữa ảnh' }, (l) => l.mode, (l, v) => {
-        l.mode = v;
-        if (v === 'auto' && !curImg().subject) detectSubject();
-      }, { target: lensOf, after: geoChanged }),
-      sliderRow('Độ mờ', [0, 100], () => 60, (l) => l.amt, (l, v) => { l.amt = v; }, { target: lensOf }),
-      sliderRow('Cỡ vùng giữa', [0, 100], () => 50, (l) => l.size, (l, v) => { l.size = v; }, { target: lensOf }),
-      el('div', { class: 'btnRow' }, subBtns),
-      checkRow('Đảo vùng mờ', () => lensOf() && lensOf().invert, (v) => { if (lensOf()) lensOf().invert = v; }, onChange),
-      checkRow('Hiện vùng mờ màu đỏ khi đang tô', () => state.brush.show, (v) => { state.brush.show = v; }, scheduleRender),
-      el('div', { class: 'btnRow' }, [button('Hoàn tác nét', () => undoStroke('blur')), button('Bỏ hết vùng mờ', () => clearStrokes('blur'))]),
-      hint('Nhận diện xong mà còn sai: bật "Cọ làm mờ", chọn "Tô vùng mờ" để làm mờ thêm hoặc "Xoá bớt vùng" để giữ rõ lại.'),
-      ...(FL.detect.available() ? [] : [note('Mở app bằng Mo_Film_Lab.bat để dùng nhận diện.')]),
-    ]));
+    let shown = '';
+    controls.push({ sync: () => {
+      const list = colors(), cur = get();
+      if (shown !== list.join()) {
+        shown = list.join();
+        box.replaceChildren(...list.map((c) => el('button', { class: 'swatch', style: `--c:${c}`, 'data-c': c, 'aria-label': `Màu ${c}`, onclick: () => { set(c); syncAll(); } })));
+      }
+      for (const b of box.children) b.setAttribute('aria-pressed', b.dataset.c === cur ? 'true' : 'false');
+      inp.value = cur;
+      pick.disabled = !curImg();
+      pick.setAttribute('aria-pressed', state.pick ? 'true' : 'false');
+    } });
+    return el('div', { class: 'palette' }, [inp, box, pick]);
   }
 
-  /* Con trỏ cọ */
+  /** Dựng tab gồm nhiều cọ. modes: [{id, title, clear, nodes}] */
+  function buildModes(tab, title, clearText, modes) {
+    const panel = $('panel-' + tab);
+    panelHead(panel, tab, title, clearText);
+    panel.append(seg(title, Object.fromEntries(modes.map((m) => [m.id, m.title])), () => state.mode[tab], (id) => setMode(tab, id), 'modes'));
+    for (const m of modes) {
+      const undo = button('Hoàn tác', () => undoTool(m.id), 'small'), clear = button(m.clear, () => { clearTool(m.id); syncAll(); geoChanged(); }, 'small');
+      const body = el('div', { class: 'mode' }, [...m.nodes, el('div', { class: 'btnRow tail' }, [undo, ...(m.tail || []), clear])]);
+      controls.push({ sync: () => {
+        const img = curImg();
+        body.style.display = state.mode[tab] === m.id ? '' : 'none';
+        undo.disabled = !img || (m.id === 'warp' ? !img.warpHist.length : !img.strokes.some((s) => s.tool === m.id));
+        clear.disabled = !img || !toolUsed(img, m.id);
+      } });
+      panel.append(body);
+    }
+  }
+
+  function buildBrushTab() {
+    const detectBtn = button('Tự nhận diện', detectSubject, 'primary');
+    const viewBtn = button('', () => { state.brush.show = !state.brush.show; syncAll(); scheduleRender(); }, 'small');
+    controls.push({ sync: () => {
+      const img = curImg();
+      detectBtn.disabled = !img || state.busy || state.detecting;
+      detectBtn.textContent = state.detecting ? 'Đang nhận diện…' : 'Tự nhận diện';
+      viewBtn.disabled = !img || !hasSelection(img) || img.lens.mode === 'center';
+      viewBtn.textContent = state.brush.show ? 'Xem kết quả' : 'Xem vùng';
+    } });
+    const amtRow = sliderRow('Độ mờ nền', [0, 100], () => 60, (l) => l.amt, (l, v) => { l.amt = v; }, { target: lensOf, after: () => {
+      if (state.brush.show) { state.brush.show = false; syncAll(); }
+      onChange();
+    } });
+    const centerRow = sliderRow('Cỡ vùng giữa', [0, 100], () => 50, (l) => l.size, (l, v) => { l.size = v; }, { target: lensOf });
+    controls.push({ sync: () => { centerRow.style.display = lensOf() && lensOf().mode === 'center' ? '' : 'none'; } });
+    buildModes('brush', 'Cọ', 'Xoá hết', [
+      { id: 'blur', title: 'Mờ nền', clear: 'Bỏ mờ nền', tail: [viewBtn], nodes: [
+        el('div', { class: 'pickRow' }, [detectBtn,
+          seg('Cọ chọn chủ thể', { add: '+ Thêm', sub: '− Bớt' }, () => (state.brush.sub ? 'sub' : 'add'), (v) => { state.brush.sub = v === 'sub'; })]),
+        pair(sizeRow('blur'), amtRow),
+        section('Tuỳ chọn', false, [
+          checkRow('Cọ tự bám viền vật', () => state.brush.snap, (v) => { state.brush.snap = v; }, () => {}),
+          checkRow('Làm mờ vùng chọn thay vì nền', () => lensOf() && lensOf().invert, (v) => { if (lensOf()) lensOf().invert = v; }, () => { state.brush.show = false; syncAll(); onChange(); }),
+          checkRow('Không cần chọn: chỉ giữ rõ giữa ảnh', () => lensOf() && lensOf().mode === 'center', (v) => { if (lensOf()) lensOf().mode = v ? 'center' : 'brush'; }, () => { syncAll(); geoChanged(); }),
+          centerRow,
+        ]),
+        hint('Tô lên người hoặc vật muốn giữ nét, phần còn lại sẽ mờ. Phóng to ảnh thì cọ mảnh lại để tô viền. Máy tính: phím cách rồi kéo để dời ảnh, [ và ] đổi cỡ cọ, Ctrl+Z hoàn tác.'),
+      ] },
+      { id: 'erase', title: 'Xoá vật nhỏ', clear: 'Bỏ hết nét xoá', nodes: [
+        sizeRow('erase'),
+        hint('Tô lên chi tiết cần xoá; chỗ đó được lấp bằng màu xung quanh. Hợp với nền đơn giản như trời, tường, da. Nền nhiều hoạ tiết sẽ để lại vệt mờ.'),
+      ] },
+    ]);
+  }
+
+  /* ---------- Tab Make up ---------- */
+  const kindOf = () => FL.MAKEUP_KINDS.find((k) => k.id === state.paint.kind);
+  function setKind(id) {
+    const k = FL.MAKEUP_KINDS.find((x) => x.id === id);
+    Object.assign(state.paint, { kind: id, color: k.colors[0], opacity: k.opacity, soft: k.soft, blend: k.blend, snap: k.snap });
+    state.sizes.paint = k.size;
+  }
+  const HAIR_COLORS = ['#17120f', '#2b1d17', '#4a3021', '#7a4e2d', '#b98a55', '#6e2f2a'];
+
+  function buildMakeupTab() {
+    const P = { target: () => (curImg() ? state.paint : null), after: () => {} };
+    // Màu và độ trong của tóc: sửa mẫu đang chọn, và nhớ cho lần sau
+    const setHair = (key, v) => { state.hair[key] = v; if (activePiece()) { activePiece()[key] = v; pieceChanged(); } };
+    const hairNow = () => activePiece() || state.hair;
+
+    const strip = el('div', { class: 'hairs' }), minis = new Map();
+    for (const h of FL.HAIR_PIECES) {
+      const c = makeCanvas(120, 120), b = el('button', { class: 'tile', onclick: () => addPiece(h.id) }, [c, el('span', { text: h.name })]);
+      minis.set(h.id, c);
+      controls.push({ sync: () => { b.disabled = !curImg(); } });
+      strip.append(b);
+    }
+    let drawn = '';
+    controls.push({ sync: () => {
+      if (state.tool !== 'hair' || drawn === hairNow().color) return;
+      drawn = hairNow().color;
+      for (const [id, c] of minis) {
+        const x = c.getContext('2d');
+        x.fillStyle = '#e9d9cc';
+        x.fillRect(0, 0, 120, 120);
+        x.drawImage(FL.hairSprite(id, drawn, 240), 0, 0, 120, 120);
+      }
+    } });
+    const flip = button('Lật', () => { activePiece().flip = !activePiece().flip; pieceChanged(); }, 'small');
+    const del = button('Bỏ mẫu', removePiece, 'small');
+    const edit = el('div', { class: 'inner' }, [flip, del]), size = sizeRow('hair');
+    controls.push({ sync: () => {
+      const piece = state.hair.mode === 'piece';
+      strip.style.display = piece ? '' : 'none';
+      size.style.display = piece ? 'none' : '';
+      size.parentNode.classList.toggle('single', piece);
+      edit.style.display = piece && activePiece() ? '' : 'none';
+    } });
+
+    buildModes('makeup', 'Make up', 'Xoá hết', [
+      { id: 'paint', title: 'Tô màu', clear: 'Xoá màu đã tô', nodes: [
+        seg('Loại', Object.fromEntries(FL.MAKEUP_KINDS.map((k) => [k.id, k.name])), () => state.paint.kind, setKind, 'scroll'),
+        paletteRow(() => kindOf().colors, () => state.paint.color, (c) => { state.paint.color = c; }),
+        pair(sizeRow('paint'), sliderRow('Độ đậm', [1, 100], () => kindOf().opacity, (p) => p.opacity, (p, v) => { p.opacity = v; }, P)),
+        section('Tuỳ chọn', false, [
+          sliderRow('Mềm viền', [0, 100], () => kindOf().soft, (p) => p.soft, (p, v) => { p.soft = v; }, P),
+          checkRow('Tự bám viền (hợp với môi)', () => state.paint.snap, (v) => { state.paint.snap = v; }, () => {}),
+        ]),
+        hint('Độ đậm thấp thì màu trong, thấy da bên dưới. Tô chồng nhiều nét để đậm dần.'),
+      ] },
+      { id: 'hair', title: 'Tóc', clear: 'Xoá hết tóc', tail: [edit], nodes: [
+        seg('Cách thêm tóc', { piece: 'Dán mẫu tóc', brush: 'Vẽ từng lọn' }, () => state.hair.mode, (v) => { state.hair.mode = v; state.hairActive = -1; placeHairBox(); updateCursor(); }),
+        strip,
+        paletteRow(() => HAIR_COLORS, () => hairNow().color, (c) => setHair('color', c)),
+        pair(size, sliderRow('Độ đậm', [5, 100], () => 95, (h) => h.opacity, (h, v) => setHair('opacity', v), { target: () => (curImg() ? hairNow() : null), after: () => {} })),
+        hint('Bấm một mẫu để thêm, kéo để đặt vào đầu, kéo chấm tròn để phóng và xoay. Dùng "Lấy từ ảnh" để trùng màu tóc thật, "Kéo bóp" để nắn cho khớp.'),
+      ] },
+      { id: 'warp', title: 'Kéo bóp', clear: 'Trả đường nét gốc', nodes: [
+        seg('Kiểu', { push: 'Kéo', pinch: 'Bóp nhỏ', bloat: 'Phình to', restore: 'Trả lại' }, () => state.warp.mode, (v) => { state.warp.mode = v; }),
+        pair(sizeRow('warp'), sliderRow('Lực', [1, 100], () => 50, (w) => w.amt, (w, v) => { w.amt = v; }, { target: () => (curImg() ? state.warp : null), after: () => {} })),
+        hint('Kéo: đẩy đường nét theo hướng tay. Bóp nhỏ và Phình to: giữ yên trên chỗ cần chỉnh. Trả lại: tô để về như cũ. Dùng cọ lớn cho mượt.'),
+      ] },
+    ]);
+  }
+
+  /* ---------- Con trỏ cọ, kính lúp ---------- */
   let lastPointer = null;
+  const isBrush = () => state.tool in state.sizes && !(state.tool === 'hair' && state.hair.mode === 'piece');
+  /** Đường kính cọ, % cạnh dài. Phóng ảnh to thì cọ mảnh lại theo, nên trên màn hình cọ giữ nguyên cỡ. */
+  const brushSize = () => state.sizes[state.tool] / state.view.zoom;
   function brushDisplayDiameter() {
-    if (!state.src || !state.m || !engine.width) return 0;
+    if (!state.src || !state.m || !engine.width || !isBrush()) return 0;
     const rect = $('view').getBoundingClientRect();
-    return state.brush.size / 100 * Math.max(state.src.width, state.src.height) * G.scaleOf(state.m) * (rect.width / engine.width);
+    return brushSize() / 100 * Math.max(state.src.width, state.src.height) * G.scaleOf(state.m) * (rect.width / engine.width);
   }
   function updateCursor() {
     const vp = $('viewport');
-    const tooling = (state.tool === 'erase' || state.tool === 'blur') && !state.space;
+    const tooling = isBrush() && !state.space && !state.pick;
     vp.classList.toggle('tool', tooling);
-    vp.classList.toggle('pan', !tooling);
+    vp.classList.toggle('pan', !tooling && !state.pick);
+    vp.classList.toggle('pick', !!state.pick);
     if (!tooling || !lastPointer) return;
     const r = vp.getBoundingClientRect();
     const c = $('brushCursor').style;
     const d = brushDisplayDiameter();
     c.left = `${lastPointer.x - r.left}px`; c.top = `${lastPointer.y - r.top}px`;
     c.width = c.height = `${d}px`;
+    c.visibility = 'visible';
+  }
+  /** Ngón tay che mất chỗ đang tô: hiện vùng dưới ngón ở góc, phóng to gấp đôi. */
+  function drawLoupe() {
+    const box = $('loupe'), on = !!drag && drag.touch && (drag.kind === 'stroke' || drag.kind === 'warp') && !!lastPointer;
+    box.classList.toggle('on', on);
+    if (!on) return;
+    const wr = $('wrap').getBoundingClientRect(), st = $('stage').getBoundingClientRect(), v = $('view'), p = $('paint');
+    const x = lastPointer.x - wr.left, y = lastPointer.y - wr.top;
+    box.classList.toggle('right', lastPointer.x - st.left < st.width / 2 && lastPointer.y - st.top < 220);
+    const S = box.width, ctx = box.getContext('2d'), half = 32, k = S / (half * 2);
+    ctx.fillStyle = '#1d1e20';
+    ctx.fillRect(0, 0, S, S);
+    for (const c of [v, p]) {
+      const q = c.width / wr.width;
+      ctx.drawImage(c, (x - half) * q, (y - half) * q, half * 2 * q, half * 2 * q, 0, 0, S, S);
+    }
+    ctx.lineWidth = 2;
+    for (const [col, d] of [['rgba(0,0,0,.6)', 2], ['#fff', 0]]) {
+      ctx.strokeStyle = col;
+      ctx.beginPath();
+      ctx.arc(S / 2, S / 2, brushDisplayDiameter() / 2 * k + d, 0, 7);
+      ctx.stroke();
+    }
   }
 
-  /* ---------- Thao tác chuột trên vùng xem: cọ, crop, kéo ảnh ---------- */
+  /* ---------- Thao tác trên vùng xem: cọ, crop, tóc, kéo ảnh ---------- */
   let drag = null;
-  function toSource(e) {
+  /** Vị trí con trỏ trên ảnh sau khi kéo bóp, 0..1. */
+  function toWarped(e) {
     const r = $('view').getBoundingClientRect();
     const cx = (e.clientX - r.left) / r.width * engine.width;
     const cy = (e.clientY - r.top) / r.height * engine.height;
     const [sx, sy] = G.apply(G.invert(state.m), cx, cy);
     return [sx / state.src.width, sy / state.src.height];
   }
+  /** Vị trí con trỏ trên ảnh gốc: nét cọ bám theo ảnh dù trước hay sau khi kéo bóp. */
+  const toSource = (e) => FL.warpPoint(curImg().warp, ...toWarped(e));
+
   function drawPaint() {
     const p = $('paint'), ctx = p.getContext('2d');
     ctx.clearRect(0, 0, p.width, p.height);
-    if (!drag || drag.kind !== 'stroke') return;
-    ctx.strokeStyle = drag.sub ? 'rgba(80,160,255,.5)' : 'rgba(255,80,60,.5)';
-    ctx.lineWidth = drag.dia;
-    ctx.lineCap = ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(drag.disp[0], drag.disp[1]);
-    if (drag.disp.length === 2) ctx.lineTo(drag.disp[0] + 0.01, drag.disp[1]);
-    for (let i = 2; i < drag.disp.length; i += 2) ctx.lineTo(drag.disp[i], drag.disp[i + 1]);
-    ctx.stroke();
+    if (drag && drag.kind === 'stroke') {
+      const own = drag.tool === 'paint' ? state.paint : drag.tool === 'hair' ? state.hair : null;
+      ctx.globalAlpha = own ? clamp(own.opacity / 100, 0.25, 0.8) : 0.5;
+      ctx.strokeStyle = own ? own.color : drag.sub ? '#50a0ff' : '#ff4d3d';
+      ctx.lineWidth = drag.dia;
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(drag.disp[0], drag.disp[1]);
+      if (drag.disp.length === 2) ctx.lineTo(drag.disp[0] + 0.01, drag.disp[1]);
+      for (let i = 2; i < drag.disp.length; i += 2) ctx.lineTo(drag.disp[i], drag.disp[i + 1]);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    drawLoupe();
   }
 
-  /* Hai ngón: thu phóng và dời ảnh, huỷ nét cọ đang vẽ dở */
+  /** Bỏ thao tác đang làm dở (khi đặt ngón thứ hai xuống để thu phóng). */
+  function cancelDrag() {
+    if (!drag) return;
+    if (drag.kind === 'charm') collage.pointerUp();
+    if (drag.kind === 'warp') {
+      clearInterval(drag.timer);
+      const img = curImg();
+      img.warp.d = img.warpHist.pop();
+      queueRebuild();
+    }
+    drag = null;
+    drawPaint();
+  }
+
+  function warpDab(u, v, du, dv) {
+    const f = curImg().warp, mode = state.warp.mode, k = state.warp.amt / 100;
+    FL.warpDab(f, mode, u, v, du, dv, drag.r, mode === 'push' ? 0.3 + 0.7 * k : k);
+    queueRebuild();
+  }
+
+  /* Hai ngón: thu phóng và dời ảnh, huỷ nét đang vẽ dở */
   const touches = new Map();
   let pinch = null;
   function pinchState() {
@@ -931,27 +1302,56 @@
     return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2 - r.left - r.width / 2, y: (a.y + b.y) / 2 - r.top - r.height / 2 };
   }
 
+  function pickColor(e) {
+    const g = state.guide, [u, v] = toSource(e);
+    const x = clamp(Math.floor(u * g.width) - 2, 0, g.width - 5), y = clamp(Math.floor(v * g.height) - 2, 0, g.height - 5);
+    const d = g.getContext('2d', { willReadFrequently: true }).getImageData(x, y, 5, 5).data, sum = [0, 0, 0];
+    for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) sum[c] += d[i + c];
+    const set = state.pick;
+    state.pick = null;
+    set('#' + sum.map((s) => Math.round(s / (d.length / 4)).toString(16).padStart(2, '0')).join(''));
+    syncAll();
+    updateCursor();
+    status('Đã lấy màu từ ảnh.');
+  }
+
   function onPointerDown(e) {
-    if (e.pointerType === 'touch') {
+    const touch = e.pointerType === 'touch';
+    if (touch) {
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (touches.size === 2) {
-        if (drag && drag.kind === 'charm') collage.pointerUp();
-        drag = null;
-        drawPaint();
-        pinch = pinchState();
-      }
+      if (touches.size === 2) { cancelDrag(); pinch = pinchState(); }
       if (touches.size > 1) { e.preventDefault(); return; }
       lastPointer = { x: e.clientX, y: e.clientY };
       updateCursor();
     }
-    if (!curImg() || state.busy || (e.button !== 0 && e.button !== 1)) return;
-    const vp = $('viewport');
+    const img = curImg();
+    if (!img || state.busy || (e.button !== 0 && e.button !== 1)) return;
+    const vp = $('viewport'), main = e.button === 0 && !state.space && state.tab !== 'collage';
     const handle = e.target.closest ? e.target.closest('#cropBox') : null;
+    if (main && state.pick && state.src) { pickColor(e); e.preventDefault(); return; }
     if (state.tool === 'crop' && handle && e.button === 0) {
       drag = { kind: 'crop', h: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY, d0: { ...state.cropDraft }, rect: $('wrap').getBoundingClientRect() };
-    } else if ((state.tool === 'erase' || state.tool === 'blur') && e.button === 0 && !state.space && state.tab !== 'collage') {
+    } else if (main && state.tool === 'hair' && state.hair.mode === 'piece' && pieceDown(e)) {
+      // drag do pieceDown đặt
+    } else if (main && state.tool === 'warp') {
+      if (!img.warp) img.warp = FL.warpField(img.w, img.h);
+      img.warpHist.push(img.warp.d.slice());
+      if (img.warpHist.length > 15) img.warpHist.shift();
+      drag = { kind: 'warp', touch, at: toWarped(e), r: brushSize() / 200 };
+      if (state.warp.mode !== 'push') {
+        const hold = () => warpDab(drag.at[0], drag.at[1], 0, 0);
+        hold();
+        drag.timer = setInterval(hold, 45); // giữ yên cũng tiếp tục bóp
+      }
+      drawLoupe();
+    } else if (main && isBrush()) {
+      if (state.tool === 'blur') {
+        if (state.brush.sub && !hasSelection(img)) { status('Chưa có vùng nào để bớt. Hãy chọn thêm trước.', true); return; }
+        if (img.lens.mode !== 'brush') img.lens.mode = 'brush';
+        if (!state.brush.show) { state.brush.show = true; syncAll(); scheduleRender(); }
+      }
       const wr = $('wrap').getBoundingClientRect();
-      drag = { kind: 'stroke', tool: state.tool, sub: state.tool === 'blur' && state.brush.sub, dia: brushDisplayDiameter(),
+      drag = { kind: 'stroke', touch, tool: state.tool, sub: state.tool === 'blur' && state.brush.sub, dia: brushDisplayDiameter(), r: brushSize() / 200,
         pts: toSource(e), disp: [e.clientX - wr.left, e.clientY - wr.top], wr };
       drawPaint();
     } else if (state.tab === 'collage' && e.button === 0 && !state.space && collage.pointerDown(e)) {
@@ -979,16 +1379,28 @@
     updateCursor();
     if (!drag) return;
     if (drag.kind === 'charm') collage.pointerMove(e);
+    else if (drag.kind === 'piece') pieceMove(e);
     else if (drag.kind === 'pan') {
       state.view.px = drag.px + e.clientX - drag.x;
       state.view.py = drag.py + e.clientY - drag.y;
       layoutView();
+    } else if (drag.kind === 'warp') {
+      const [u, v] = toWarped(e), [u0, v0] = drag.at;
+      if (state.warp.mode === 'push') {
+        const n = clamp(Math.ceil(Math.hypot(u - u0, v - v0) / (drag.r * 0.3)), 1, 30);
+        for (let i = 0; i < n; i++) warpDab(u0 + (u - u0) * (i + 1) / n, v0 + (v - v0) * (i + 1) / n, (u - u0) / n, (v - v0) / n);
+      }
+      drag.at = [u, v];
+      drawLoupe();
     } else if (drag.kind === 'stroke') {
-      const x = e.clientX - drag.wr.left, y = e.clientY - drag.wr.top;
-      const n = drag.disp.length;
-      if (Math.hypot(x - drag.disp[n - 2], y - drag.disp[n - 1]) < 1.5) return;
-      drag.disp.push(x, y);
-      drag.pts.push(...toSource(e));
+      const all = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+      for (const ev of all.length ? all : [e]) {
+        const x = ev.clientX - drag.wr.left, y = ev.clientY - drag.wr.top;
+        const n = drag.disp.length;
+        if (Math.hypot(x - drag.disp[n - 2], y - drag.disp[n - 1]) < 1.5) continue;
+        drag.disp.push(x, y);
+        drag.pts.push(...toSource(ev));
+      }
       drawPaint();
     } else if (drag.kind === 'crop') {
       const dx = (e.clientX - drag.x) / drag.rect.width, dy = (e.clientY - drag.y) / drag.rect.height;
@@ -1017,21 +1429,102 @@
 
   function onPointerUp(e) {
     if (e && touches.delete(e.pointerId)) {
-      if (!touches.size) { pinch = null; lastPointer = null; $('brushCursor').style.width = '0'; }
+      if (!touches.size) { pinch = null; lastPointer = null; $('brushCursor').style.visibility = 'hidden'; }
     }
     if (!drag) return;
     const d = drag;
     drag = null;
     $('viewport').classList.remove('panning');
+    drawLoupe();
     if (d.kind === 'charm') { collage.pointerUp(); return; }
+    if (d.kind === 'warp') { clearInterval(d.timer); syncAll(); geoChanged(); return; }
+    if (d.kind === 'piece') { syncAll(); return; }
     if (d.kind !== 'stroke') return;
     drawPaint();
     const img = curImg();
     if (!img) return;
-    img.strokes.push({ tool: d.tool, sub: d.sub, r: state.brush.size / 200, pts: d.pts.map((v) => +v.toFixed(5)) });
+    const s = { tool: d.tool, sub: d.sub, r: d.r, pts: d.pts.map((v) => +v.toFixed(5)) };
+    if (d.tool === 'paint') Object.assign(s, { color: state.paint.color, opacity: state.paint.opacity, soft: state.paint.soft, blend: state.paint.blend });
+    if (d.tool === 'hair') Object.assign(s, { color: state.hair.color, opacity: state.hair.opacity, seed: (Math.random() * 1e9) | 0 });
+    if (d.tool === 'blur' || (d.tool === 'paint' && state.paint.snap)) {
+      const long = Math.max(img.w, img.h), rx = s.r * long / img.w, ry = s.r * long / img.h;
+      const xs = s.pts.filter((_, i) => i % 2 === 0), ys = s.pts.filter((_, i) => i % 2 === 1);
+      const box = [Math.min(...xs) - rx, Math.min(...ys) - ry, Math.max(...xs) + rx, Math.max(...ys) + ry];
+      s.patch = FL.strokePatch(state.guide, box, (ctx, w, h, k) => strokePath(ctx, { ...s, r: s.r * k }, w, h), d.tool === 'paint' || state.brush.snap);
+      s.gw = state.guide.width; s.gh = state.guide.height;
+      if (!s.patch) return; // tô hẳn ra ngoài ảnh
+    }
+    img.strokes.push(s);
     if (d.tool === 'erase') img.eraseVer++;
-    if (d.tool === 'blur' && (img.lens.mode === 'center' || (img.lens.mode === 'auto' && !img.subject))) { img.lens.mode = 'brush'; syncAll(); }
+    if (d.tool === 'blur') img.sel = null;
+    syncAll();
     geoChanged();
+  }
+
+  /* ---------- Mẫu tóc: đặt, kéo, phóng, xoay ---------- */
+  const activePiece = () => (curImg() && state.tool === 'hair' ? curImg().pieces[state.hairActive] || null : null);
+  const longSide = () => Math.max(state.src.width, state.src.height);
+  function placeHairBox() {
+    const b = $('hairBox'), p = activePiece();
+    const on = !!p && !!state.m && state.hair.mode === 'piece';
+    b.style.display = on ? 'block' : 'none';
+    if (!on) return;
+    const [cx, cy] = G.apply(state.m, p.x * state.src.width, p.y * state.src.height);
+    const t = p.rot * Math.PI / 180, [ax, ay] = G.apply(state.m, p.x * state.src.width + Math.cos(t), p.y * state.src.height + Math.sin(t));
+    const px = p.size / 100 * longSide() * G.scaleOf(state.m);
+    b.style.left = `${cx / engine.width * 100}%`;
+    b.style.top = `${cy / engine.height * 100}%`;
+    b.style.width = `${px / engine.width * 100}%`;
+    b.style.height = `${px / engine.height * 100}%`;
+    b.style.transform = `translate(-50%, -50%) rotate(${Math.atan2(ay - cy, ax - cx)}rad)`;
+  }
+  const pieceChanged = () => { markThumbs(); queueRebuild(); placeHairBox(); };
+  function addPiece(id) {
+    const img = curImg();
+    if (!img || !state.src) return;
+    img.pieces.push({ id, x: 0.5, y: 0.3, size: 40, rot: 0, flip: false, color: state.hair.color, opacity: state.hair.opacity });
+    state.hairActive = img.pieces.length - 1;
+    syncAll();
+    pieceChanged();
+  }
+  function removePiece() {
+    curImg().pieces.splice(state.hairActive, 1);
+    state.hairActive = -1;
+    syncAll();
+    pieceChanged();
+  }
+  function pieceDown(e) {
+    const img = curImg(), h = e.target.dataset ? e.target.dataset.hair : '', W = state.src.width, H = state.src.height;
+    const [u, v] = toWarped(e), x = u * W, y = v * H;
+    if (h === 'del') { removePiece(); drag = { kind: 'none' }; return true; }
+    if (h === 'turn' && activePiece()) {
+      const p = activePiece(), dx = x - p.x * W, dy = y - p.y * H;
+      drag = { kind: 'piece', turn: true, p, d0: Math.hypot(dx, dy) || 1, a0: Math.atan2(dy, dx), size: p.size, rot: p.rot };
+      return true;
+    }
+    const inside = (p) => {
+      const half = p.size / 200 * longSide(), t = -p.rot * Math.PI / 180, dx = x - p.x * W, dy = y - p.y * H;
+      return Math.abs(dx * Math.cos(t) - dy * Math.sin(t)) <= half && Math.abs(dx * Math.sin(t) + dy * Math.cos(t)) <= half;
+    };
+    let i = activePiece() && inside(activePiece()) ? state.hairActive : -1;
+    for (let k = img.pieces.length - 1; k >= 0 && i < 0; k--) if (inside(img.pieces[k])) i = k;
+    if (i !== state.hairActive) { state.hairActive = i; syncAll(); placeHairBox(); }
+    if (i < 0) return false;
+    const p = img.pieces[i];
+    drag = { kind: 'piece', p, u, v, x: p.x, y: p.y };
+    return true;
+  }
+  function pieceMove(e) {
+    const p = drag.p, [u, v] = toWarped(e);
+    if (drag.turn) {
+      const dx = u * state.src.width - p.x * state.src.width, dy = v * state.src.height - p.y * state.src.height;
+      p.size = Math.round(clamp(drag.size * Math.hypot(dx, dy) / drag.d0, 5, 150));
+      p.rot = Math.round((((drag.rot + (Math.atan2(dy, dx) - drag.a0) * 180 / Math.PI) + 540) % 360 + 360) % 360 - 180);
+    } else {
+      p.x = clamp(drag.x + u - drag.u, 0, 1);
+      p.y = clamp(drag.y + v - drag.v, 0, 1);
+    }
+    pieceChanged();
   }
 
   /* ---------- Tab Ghép: xem collage.js ---------- */
@@ -1050,11 +1543,14 @@
   }
 
   /* ---------- Tab ---------- */
+  const TAB_MODES = { brush: ['blur', 'erase'], makeup: ['paint', 'hair', 'warp'] };
   function setTab(t) {
     if (state.busy) return;
     if (state.tool === 'crop') exitCrop(false);
-    if (t !== 'brush') state.tool = null;
     state.tab = t;
+    state.tool = TAB_MODES[t] ? state.mode[t] : null;
+    state.pick = null;
+    state.hairActive = -1;
     for (const b of document.querySelectorAll('.tab')) {
       const on = b.dataset.tab === t;
       b.classList.toggle('on', on);
@@ -1068,6 +1564,7 @@
       syncAll();
       markThumbs();
       rebuild();
+      if (t === 'filter') drawFilterThumbs();
     }
     layoutView();
     updateCursor();
@@ -1075,6 +1572,7 @@
 
   function syncAll() {
     for (const c of controls) c.sync();
+    syncParts();
     const has = !!curImg();
     for (const id of ['btnApplyAll', 'btnReset', 'btnExportOne', 'btnExportAll', 'btnCompare']) $(id).disabled = !has || state.busy;
     const inCollage = state.tab === 'collage';
@@ -1252,13 +1750,21 @@
     vp.addEventListener('pointermove', onPointerMove);
     vp.addEventListener('pointerup', onPointerUp);
     vp.addEventListener('pointercancel', onPointerUp);
-    vp.addEventListener('pointerleave', () => { if (!drag) { lastPointer = null; $('brushCursor').style.width = '0'; } });
+    vp.addEventListener('pointerleave', () => { if (!drag) { lastPointer = null; $('brushCursor').style.visibility = 'hidden'; } });
     vp.addEventListener('wheel', (e) => {
       e.preventDefault();
       const r = vp.getBoundingClientRect();
       zoomBy(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
     }, { passive: false });
     vp.addEventListener('dblclick', () => { if (state.tool === null) resetView(); });
+    $('btnAdd2').addEventListener('click', () => $('fileInput').click());
+    $('count').addEventListener('click', () => $('count').setAttribute('aria-expanded', document.body.classList.toggle('film-open') ? 'true' : 'false'));
+    $('btnMore').addEventListener('click', () => $('btnMore').setAttribute('aria-expanded', document.body.classList.toggle('menu-open') ? 'true' : 'false'));
+    document.addEventListener('click', (e) => {
+      if (e.target.closest('#btnMore, #fmtBox')) return;
+      document.body.classList.remove('menu-open');
+      $('btnMore').setAttribute('aria-expanded', 'false');
+    });
     $('zoomIn').addEventListener('click', () => zoomBy(1.25, 0, 0));
     $('zoomOut').addEventListener('click', () => zoomBy(0.8, 0, 0));
     $('zoomFit').addEventListener('click', resetView);
@@ -1273,8 +1779,9 @@
       if (state.tab === 'collage' && !state.busy && collage.key(e)) { e.preventDefault(); return; }
       if (e.key === '\\') setOriginal(true);
       else if (e.key === ' ') { e.preventDefault(); if (!state.space) { state.space = true; updateCursor(); } }
-      else if (e.key === '[' || e.key === ']') { state.brush.size = clamp(state.brush.size + (e.key === ']' ? 1 : -1), 1, 30); syncAll(); updateCursor(); }
-      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && (state.tool === 'erase' || state.tool === 'blur')) { e.preventDefault(); undoStroke(state.tool); }
+      else if (e.key === '[' || e.key === ']') { if (state.tool in state.sizes) { state.sizes[state.tool] = clamp(state.sizes[state.tool] + (e.key === ']' ? 1 : -1), 1, 40); syncAll(); updateCursor(); } }
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && activePiece()) removePiece();
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && state.tool && state.tool !== 'crop') { e.preventDefault(); undoTool(state.tool); }
       else if (e.key === 'Escape' && state.tool === 'crop') exitCrop(false);
       else if (e.key === 'Enter' && state.tool === 'crop') exitCrop(true);
     });
@@ -1289,15 +1796,14 @@
       for (const img of state.images) if (img !== curImg()) img.recipe = clone(r);
       markThumbs();
       if (state.tab === 'collage') collage.changed(false);
-      status(`Đã áp màu, hiệu ứng và khung cho ${state.images.length} ảnh.`);
+      status(`Đã áp filter, chỉnh màu, chất liệu và khung cho ${state.images.length} ảnh.`);
     });
     $('btnReset').addEventListener('click', () => {
       const img = curImg();
       if (!img) return;
-      const fresh = FL.normalizeRecipe(null);
-      for (const k of FL.FRAME_KEYS) fresh[k] = img.recipe[k];
-      img.recipe = fresh;
+      for (const keys of Object.values(FL.PARTS)) FL.resetKeys(img.recipe, keys);
       syncAll(); onChange();
+      status('Đã bỏ filter, chỉnh màu và chất liệu.');
     });
     $('btnExportOne').addEventListener('click', () => { if (state.busy) return; if (state.tab === 'collage') collage.export(); else if (curImg()) exportImages([curImg()], null); });
     $('btnExportAll').addEventListener('click', exportAll);
@@ -1320,12 +1826,16 @@
     if (TOUCH) engine.maxSize = Math.min(engine.maxSize, 4096); // iPhone giới hạn canvas ~16,7 triệu điểm ảnh
     setBody(document.documentElement.dataset.body);
     loadSaved();
-    buildColorTab();
+    setKind('lip');
+    buildFilterTab();
+    buildAdjustTab();
+    buildTextureTab();
     buildLayoutTab();
     buildBrushTab();
+    buildMakeupTab();
     collage.build();
     bind();
-    setTab('color');
+    setTab('filter');
   }
 
   init();

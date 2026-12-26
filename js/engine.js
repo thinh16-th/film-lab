@@ -190,10 +190,10 @@
 
     /** Vẽ recipe lên ảnh hiện tại.
         opts.original: vẽ ảnh chưa chỉnh · opts.noFrame: bỏ khung ·
-        opts.lens: {amt, mode: 'brush'|'center', size, invert, show} làm mờ vùng. */
+        opts.lens: {amt, mode: 'brush'|'center', size, invert, show} làm mờ vùng; show: tô đỏ vùng chọn thay vì làm mờ. */
     render(recipe, opts) {
       if (!this.width) return;
-      const r = recipe;
+      const r = FL.effective(recipe);
       const o = opts || {};
       const original = !!o.original;
       const P = this.prog;
@@ -205,7 +205,7 @@
       // 1. Màu
       this._use(P.color, this.fbA);
       this._tex('uSrc', 0, this.src);
-      this._f('uStrength', original ? 0 : r.strength / 100);
+      this._f('uStrength', original ? 0 : 1);
       this._f('uExposure', r.exposure / 100);
       this._f('uContrast', r.contrast / 100);
       this._f('uHighlights', r.highlights / 100);
@@ -223,20 +223,23 @@
       });
       this.gl.uniform3fv(this._loc('uHsl'), hsl);
       this._f('uHslOn', hslOn);
-      this._v('uSplitS', hueToRgb(r.splitShadowHue));
-      this._v('uSplitH', hueToRgb(r.splitHighHue));
-      this._f('uSplitSAmt', r.splitShadowAmt / 100);
-      this._f('uSplitHAmt', r.splitHighAmt / 100);
+      // tổng có trọng số của sắc filter và sắc chỉnh tay
+      const tone = (list) => list.reduce((sum, [hue, amt]) => hueToRgb(hue).map((v, i) => sum[i] + v * amt / 100), [0, 0, 0]);
+      this._v('uSplitS', tone(r.splitShadow));
+      this._v('uSplitH', tone(r.splitHigh));
+      this._f('uSplitSAmt', 1);
+      this._f('uSplitHAmt', 1);
       this._draw();
 
       // 2. Làm mờ vùng (chỉ khi có vùng để mờ)
       const L = o.lens || {};
       const lensMode = L.mode === 'center' ? 1 : 0;
-      const lensOn = !original && L.amt > 0 && (lensMode === 1 || this.hasMask || L.invert);
+      const showSel = !original && !!L.show && lensMode === 0 && this.hasMask;
+      const lensOn = !original && !showSel && L.amt > 0 && (lensMode === 1 || this.hasMask);
       const lensUniforms = () => {
         this._i('uLensMode', lensMode);
         this._f('uLensSize', (L.size || 0) / 100);
-        this._f('uLensInvert', L.invert ? 1 : 0);
+        this._f('uLensInvert', L.invert && !showSel ? 1 : 0);
       };
       if (lensOn) {
         this._use(P.lens, this.fbE);
@@ -268,7 +271,7 @@
       this._f('uOriginal', original ? 1 : 0);
       this._f('uLensAmt', lensOn ? 1 : 0);
       lensUniforms();
-      this._f('uMaskShow', lensOn && L.show ? 1 : 0);
+      this._f('uMaskShow', showSel ? 1 : 0);
       this._f('uHalAmt', hal);
       this._f('uVignette', r.vignette / 100);
       this._f('uGrainAmt', r.grainAmt / 100);

@@ -40,6 +40,8 @@
     return out;
   }
 
+  FL.boxMean = boxMean;
+
   /** Nắn vùng chọn thô theo đường nét của ảnh (guided filter). guide, mask: 0..1. */
   FL.refineMask = function (guide, mask, w, h, r, eps) {
     const n = w * h, mul = (a, b) => { const o = new Float32Array(n); for (let i = 0; i < n; i++) o[i] = a[i] * b[i]; return o; };
