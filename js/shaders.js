@@ -58,6 +58,11 @@ uniform vec3 uHsl[8];
 uniform float uHslOn;
 uniform vec3 uSplitS, uSplitH;
 uniform float uSplitSAmt, uSplitHAmt;
+// Đánh đèn: uLamp = (x, y theo vUv), màu đèn đã nhân độ đậm
+uniform int uLamps;
+uniform vec2 uLampPos[2], uLampAspect;
+uniform vec3 uLampRgb[2];
+uniform float uLampAmt, uLampSize, uLampSoft, uLampDark;
 
 const float BAND_HUE[8] = float[8](0.0, 30.0, 60.0, 120.0, 180.0, 225.0, 275.0, 320.0);
 const float BAND_W[8]   = float[8](30.0, 30.0, 45.0, 60.0, 55.0, 50.0, 45.0, 40.0);
@@ -80,9 +85,32 @@ vec3 hsl2rgb(vec3 x){
   return x.z - a * max(min(min(k - 3.0, 9.0 - k), 1.0), -1.0);
 }
 
+/* Chiếu đèn lên cảnh trước khi vào phim: nhân ánh sáng nên giữ chi tiết và màu của vật. */
+vec3 relight(vec3 c){
+  float r = mix(0.12, 1.0, uLampSize), e = mix(0.12, 1.0, uLampSoft);
+  float reach = 0.0, sum = 0.0, l = luma(c);
+  vec3 lamp = vec3(0.0);
+  for (int i = 0; i < uLamps; i++) {
+    float g = 1.0 - smoothstep(1.0 - e, 1.0 + e, length((vUv - uLampPos[i]) * uLampAspect) / r);
+    reach = max(reach, g);
+    sum += g;
+    lamp += g * g * uLampRgb[i];
+  }
+  lamp /= max(sum, 1e-4); // chỗ hai đèn chồng nhau: pha màu, đèn gần hơn thắng, không sáng gấp đôi
+  // vùng tối được nâng nhiều, vùng vốn đã sáng nhận ít hơn
+  float gain = exp2(3.0 * uLampAmt * (1.0 - 0.8 * smoothstep(0.1, 0.8, l)));
+  float w = min(1.0, uLampAmt * 2.0);
+  vec3 k = vec3(exp2(-3.5 * uLampDark * (1.0 - reach)) * (1.0 - reach * w)) + lamp * w * gain;
+  vec3 x = pow(pow(c, vec3(2.2)) * k + lamp * w * 0.006, vec3(1.0 / 2.2)); // chút sáng trong không khí
+  // nén phần vượt trắng theo kênh sáng nhất, để chỗ trắng vẫn mang màu đèn
+  float top = max(1.0, pow(max(k.r, max(k.g, k.b)) + 0.02, 1.0 / 2.2));
+  vec3 t = clamp((x - 0.7) / (top - 0.7), 0.0, 1.0);
+  return mix(x, 0.7 + 0.3 * (1.0 - pow(1.0 - t, vec3((top - 0.7) / 0.3))), step(0.7, x));
+}
+
 void main(){
   vec3 o = texture(uSrc, vec2(vUv.x, 1.0 - vUv.y)).rgb;
-  vec3 c = o;
+  vec3 c = uLamps > 0 ? relight(o) : o;
 
   // Phơi sáng: +-1.5 stop
   float ev = exp2(uExposure * 1.5);

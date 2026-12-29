@@ -141,6 +141,10 @@ input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; m
 #viewport.tool #brushCursor { display: block; }
 #cropBox { position: absolute; display: none; border: 1.5px solid #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .55); cursor: move;
   background-image: linear-gradient(rgba(255, 255, 255, .35) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, .35) 1px, transparent 1px); background-size: 33.33% 33.33%; background-position: -1px -1px; }
+/* Chấm kéo đèn: ruột mang màu đèn, viền trắng đen để thấy trên mọi nền */
+.lamp { position: absolute; display: none; width: 26px; height: 26px; transform: translate(-50%, -50%); border-radius: 50%; border: 3px solid #fff; background: var(--c, #fff); box-shadow: 0 0 0 1.5px rgba(0, 0, 0, .65), 0 0 16px 4px var(--c, #fff); cursor: grab; }
+.lamp::after { content: ""; position: absolute; inset: -12px; border-radius: 50%; }
+.panning .lamp, .lamp:active { cursor: grabbing; }
 /* Kính lúp khi tô bằng ngón tay */
 #loupe { position: absolute; left: 10px; top: 10px; z-index: 5; width: 120px; height: 120px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .5); display: none; pointer-events: none; }
 #loupe.on { display: block; } #loupe.right { left: auto; right: 10px; }

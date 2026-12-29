@@ -33,6 +33,8 @@
     vignette: 0, dust: 0,
     soft: 0, aberr: 0, flash: 0, leak: 0, seed: 0, // ống kính, đèn, lọt sáng; seed: vị trí hạt, bụi, vệt sáng
     blurType: 'none', blurAmt: 40, blurAngle: 20, blurTrail: 40, blurKeep: 0, blurX: 50, blurY: 45, // nét mờ khi chụp
+    lightType: 'none', lightAmt: 60, lightWarm: 0, lightHue: 330, lightHue2: 205, lightSat: 60, lightSize: 50, lightSoft: 80, lightDark: 0, // đánh đèn
+    lightX: 30, lightY: 30, lightX2: 80, lightY2: 40, // vị trí đèn theo % ảnh, gốc trên trái; đèn 2 chỉ dùng cho kiểu hai đèn
     cam: 'none',
     frameAspect: 'none', frameFill: 'blur', frameColor: '#ffffff', framePad: 0,
     frameStyle: 'none', frameFit: 'cover', frameShift: 0, frameText: '', frameExif: 'on',
@@ -50,10 +52,12 @@
     halAmt: U, halThreshold: U, halSpread: U,
     vignette: U, dust: U, soft: U, aberr: U, flash: U, leak: U, seed: [0, 999],
     blurAmt: U, blurAngle: [0, 360], blurTrail: U, blurKeep: U, blurX: U, blurY: U,
+    lightAmt: U, lightWarm: S, lightHue: H, lightHue2: H, lightSat: U, lightSize: U, lightSoft: U, lightDark: U, lightX: U, lightY: U, lightX2: U, lightY2: U,
     framePad: [0, 30], frameShift: S,
   };
 
   FL.ENUMS = {
+    lightType: ['none', 'candle', 'tungsten', 'golden', 'softbox', 'moon', 'pink', 'blue', 'duo'],
     blurType: ['none', 'shake', 'ghost', 'zoom', 'spin', 'soft', 'dream'],
     texType: ['none', 'linen', 'canvas', 'paper'],
     texBlend: ['overlay', 'softlight', 'multiply'],
@@ -81,11 +85,39 @@
     texture: ['grainAmt', 'grainSize', 'grainRough', 'texType', 'texAmt', 'texScale', 'texBlend',
       'halAmt', 'halThreshold', 'halSpread', 'vignette', 'dust', 'soft', 'aberr', 'flash', 'leak', 'seed'],
     blur: ['blurType', 'blurAmt', 'blurAngle', 'blurTrail', 'blurKeep', 'blurX', 'blurY'],
+    light: ['lightType', 'lightAmt', 'lightWarm', 'lightHue', 'lightHue2', 'lightSat', 'lightSize', 'lightSoft', 'lightDark', 'lightX', 'lightY', 'lightX2', 'lightY2'],
     camera: ['cam'],
   };
   const copy = (v) => JSON.parse(JSON.stringify(v));
   FL.keysChanged = (r, keys) => keys.some((k) => JSON.stringify(r[k]) !== JSON.stringify(FL.DEFAULT_RECIPE[k]));
   FL.resetKeys = (r, keys) => { for (const k of keys) r[k] = copy(FL.DEFAULT_RECIPE[k]); };
+
+  /* Đánh đèn. hue: đèn màu, chọn bằng Màu đèn thay cho Ấm / lạnh. set: phần khác mặc định. */
+  FL.LIGHTS = {
+    candle: { name: 'Nến', note: 'Quầng nhỏ, cam đậm, xung quanh tối', set: { lightWarm: 100, lightAmt: 60, lightSat: 75, lightSize: 35, lightSoft: 95, lightDark: 35, lightX: 35, lightY: 60 } },
+    tungsten: { name: 'Đèn vàng', note: 'Đèn bàn, đèn quán: vàng ấm từ trên xuống', set: { lightWarm: 60, lightSat: 65, lightSize: 55, lightDark: 15, lightX: 50, lightY: 20 } },
+    golden: { name: 'Nắng chiều', note: 'Nắng xiên, rộng và ấm từ một bên', set: { lightWarm: 45, lightAmt: 55, lightSat: 70, lightSize: 85, lightSoft: 100, lightX: 5, lightY: 25 } },
+    softbox: { name: 'Softbox', note: 'Đèn studio trắng, dịu, màu trung thực', set: { lightSize: 60, lightSoft: 100, lightX: 35, lightY: 30 } },
+    moon: { name: 'Ánh trăng', note: 'Lạnh và nhẹ, xung quanh chìm xuống', set: { lightWarm: -80, lightAmt: 40, lightSat: 65, lightSize: 75, lightSoft: 100, lightDark: 40, lightX: 70, lightY: 10 } },
+    pink: { name: 'Neon hồng', note: 'Biển đèn hồng hắt từ một bên', hue: true, set: { lightHue: 330, lightSat: 85, lightX: 15, lightY: 40, lightSize: 60, lightDark: 25 } },
+    blue: { name: 'Neon xanh', note: 'Biển đèn xanh hắt từ một bên', hue: true, set: { lightHue: 205, lightSat: 85, lightX: 85, lightY: 40, lightSize: 60, lightDark: 25 } },
+    duo: { name: 'Hồng + xanh', note: 'Hai đèn màu từ hai bên', hue: true, two: true, set: { lightHue: 330, lightHue2: 205, lightSat: 90, lightX: 10, lightY: 40, lightX2: 90, lightY2: 40, lightSize: 55, lightDark: 25 } },
+  };
+  /** Chọn loại đèn: lấy trọn bộ thông số của loại đó. 'none' là tắt đèn. */
+  FL.setLight = function (r, id) {
+    FL.resetKeys(r, FL.PARTS.light);
+    if (FL.LIGHTS[id]) Object.assign(r, { lightType: id }, FL.LIGHTS[id].set);
+  };
+  const hueRgb = (h) => [5, 3, 1].map((n) => { const k = (n + h / 60) % 6; return 1 - 0.9 * Math.max(0, Math.min(k, 4 - k, 1)); });
+  const warmRgb = (w) => (w < 0 ? [0.42, 0.66, 1] : [1, 0.56, 0.2]).map((v) => 1 + (v - 1) * Math.abs(w) / 100);
+  /** Các đèn đang bật: màu 0..1 và vị trí 0..1 (gốc trên trái). */
+  FL.lamps = function (r) {
+    const L = FL.LIGHTS[r.lightType];
+    if (!L) return [];
+    const out = [{ rgb: L.hue ? hueRgb(r.lightHue) : warmRgb(r.lightWarm), x: r.lightX / 100, y: r.lightY / 100 }];
+    if (L.two) out.push({ rgb: hueRgb(r.lightHue2), x: r.lightX2 / 100, y: r.lightY2 / 100 });
+    return out;
+  };
   FL.presetById = (id) => FL.PRESETS.find((p) => p.id === id) || null;
   /** Hạt, quầng, chất liệu đi kèm một filter; chỉ áp khi user bấm. */
   FL.presetTexture = function (p) {

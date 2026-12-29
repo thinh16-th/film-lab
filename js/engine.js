@@ -249,6 +249,20 @@
       this._v('uSplitH', tone(r.splitHigh));
       this._f('uSplitSAmt', 1);
       this._f('uSplitHAmt', 1);
+      const lamps = original ? [] : FL.lamps(r);
+      this._i('uLamps', lamps.length);
+      if (lamps.length) {
+        const long = Math.max(W, H), sat = r.lightSat / 100;
+        // đèn màu đậm vốn tối: bù một phần độ sáng rồi mới pha theo độ đậm màu
+        const lit = ({ rgb }) => { const l = Math.max(0.45, rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114); return rgb.map((v) => 1 + (v / l - 1) * sat); };
+        this.gl.uniform2fv(this._loc('uLampPos'), lamps.flatMap((l) => [l.x, 1 - l.y]));
+        this.gl.uniform3fv(this._loc('uLampRgb'), lamps.flatMap(lit));
+        this._v('uLampAspect', [W / long, H / long]);
+        this._f('uLampAmt', r.lightAmt / 100);
+        this._f('uLampSize', r.lightSize / 100);
+        this._f('uLampSoft', r.lightSoft / 100);
+        this._f('uLampDark', r.lightDark / 100);
+      }
       this._draw();
 
       // Nét mờ khi chụp

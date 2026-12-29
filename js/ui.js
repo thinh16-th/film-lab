@@ -254,6 +254,8 @@
     }
   }
 
+  /** Có vẽ khung không: ẩn khi đang dùng cọ, crop, hoặc đang đặt đèn trên ảnh. */
+  const bare = () => state.tool === null && state.tab !== 'light';
   function scheduleRender() {
     if (state.raf || state.busy || own()) return;
     state.raf = requestAnimationFrame(() => {
@@ -263,11 +265,11 @@
       const styled = img.recipe.frameStyle !== 'none';
       engine.render(img.recipe, {
         original: state.original,
-        noFrame: state.tool !== null || styled,
-        stamp: state.tool === 'crop' ? null : stampOf(img, state.tool === null),
+        noFrame: !bare() || styled,
+        stamp: state.tool === 'crop' ? null : stampOf(img, bare()),
         lens: { ...img.lens, show: state.tool === 'blur' && state.brush.show },
       });
-      state.framed = styled && state.tool === null; // xem ảnh gốc vẫn giữ khung để so đúng chỗ
+      state.framed = styled && bare(); // xem ảnh gốc vẫn giữ khung để so đúng chỗ
       document.body.classList.toggle('framed', state.framed);
       if (state.framed) { drawFrame($('frameView'), img, 2000); if (!fontsOk.has(img.recipe.frameStyle)) loadFrameFonts(img.recipe.frameStyle).then(scheduleRender); }
       layoutView();
@@ -386,6 +388,7 @@
     updateCropBox();
     if (collage) collage.placeBox();
     placeHairBox();
+    placeLamps();
     updateCursor();
   }
 
@@ -652,6 +655,7 @@
     brush: { used: (i) => TAB_MODES.brush.some((t) => toolUsed(i, t)), clear: () => TAB_MODES.brush.forEach(clearTool) },
     makeup: { used: (i) => TAB_MODES.makeup.some((t) => toolUsed(i, t)), clear: () => TAB_MODES.makeup.forEach(clearTool) },
     blur: { used: (i) => i.recipe.blurType !== 'none', clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.blur) },
+    light: { used: (i) => i.recipe.lightType !== 'none', clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.light) },
     frame: { used: (i) => FL.keysChanged(i.recipe, FL.FRAME_KEYS), clear: (i) => FL.resetKeys(i.recipe, FL.FRAME_KEYS) },
     layout: { used: (i) => !G.isIdentity(i.geo), clear: (i) => { exitCrop(false); i.geo = G.defaults(); } },
   };
@@ -1235,6 +1239,63 @@
     panel.append(el('div', { class: 'mode' }, [el('h3', { class: 'phoneHead', text: 'Kiểu nhoè' }), box, info, ...more, hint('Khác với Mờ nền ở tab Cọ: nét mờ phủ cả ảnh. "Vùng giữ rõ" để lại một vùng rõ, dời vùng đó bằng Tâm ngang và Tâm dọc. Hạt, dấu ngày và khung vẫn nét.')]));
   }
 
+  /* ---------- Tab Đánh đèn ---------- */
+  function buildLightTab() {
+    const panel = $('panel-light'), D = FL.DEFAULT_RECIPE, tiles = [];
+    panelHead(panel, 'light', 'Đánh đèn', 'Tắt đèn');
+    const box = el('div', { class: 'frames' });
+    for (const [id, name, tip] of [['none', 'Không', 'Không thêm đèn'], ...Object.entries(FL.LIGHTS).map(([k, l]) => [k, l.name, l.note])]) {
+      const canvas = makeCanvas(CARD, CARD);
+      const btn = el('button', { class: 'tile', title: tip, onclick: () => { const q = recipe(); if (q && q.lightType !== id) { FL.setLight(q, id); syncAll(); onChange(); } } }, [canvas, el('span', { text: name })]);
+      tiles.push({ id, canvas, btn });
+      box.append(btn);
+    }
+    jobs.light = { tiles: () => tiles, source: fitThumb, paint: (t) => {
+      const q = FL.normalizeRecipe({ v: 2 });
+      FL.setLight(q, t.id);
+      thumbEngine.render(q, { noFrame: true });
+      paintCard(t.canvas, thumbEngine.canvas, q);
+    } };
+    const lit = () => FL.LIGHTS[(recipe() || D).lightType];
+    // "về mặc định" là về thông số của loại đèn đang chọn
+    const def = (key) => { const L = lit(); return L && key in L.set ? L.set[key] : D[key]; };
+    const row = (key, label, kind) => sliderRow(label, FL.RANGES[key], () => def(key), (q) => Math.round(q[key]), (q, v) => { q[key] = v; }, { kind, target: () => (lit() ? recipe() : null) });
+    const amt = row('lightAmt', 'Độ sáng'), warm = row('lightWarm', 'Lạnh / ấm'), hue = row('lightHue', 'Màu đèn', 'hue'), hue2 = row('lightHue2', 'Màu đèn 2', 'hue');
+    const rest = [row('lightSat', 'Độ đậm màu'), row('lightSize', 'Độ rộng'), row('lightSoft', 'Độ mềm'), row('lightDark', 'Tối xung quanh'), row('lightX', 'Đèn ngang'), row('lightY', 'Đèn dọc')];
+    const two = [row('lightX2', 'Đèn 2 ngang'), row('lightY2', 'Đèn 2 dọc')];
+    const info = note('');
+    controls.push({ sync: () => {
+      const q = recipe(), L = lit(), show = (n, v) => { n.style.display = v ? '' : 'none'; };
+      for (const t of tiles) { t.btn.setAttribute('aria-pressed', q && q.lightType === t.id ? 'true' : 'false'); t.btn.disabled = !q; }
+      [amt, ...rest].forEach((n) => show(n, !!L));
+      show(warm, !!L && !L.hue); show(hue, !!L && !!L.hue);
+      [hue2, ...two].forEach((n) => show(n, !!L && !!L.two));
+      info.textContent = L ? `${L.note}. Kéo chấm tròn trên ảnh để dời đèn.` : 'Chọn một loại đèn để chiếu thêm sáng lên ảnh, rồi kéo đèn tới chỗ muốn sáng.';
+      placeLamps();
+    } });
+    panel.append(el('div', { class: 'mode' }, [el('h3', { class: 'phoneHead', text: 'Loại đèn' }), box, info, amt, warm, hue, hue2, ...rest, ...two,
+      hint('Đèn chiếu trước lớp film nên filter vẫn phủ lên trên; với filter đen trắng, đèn chỉ thêm sáng. Khung film tạm ẩn trong tab này để đặt đèn cho đúng chỗ.')]));
+  }
+  /** Chấm tròn trên ảnh, mỗi đèn một chấm. */
+  function placeLamps() {
+    const q = recipe(), lamps = q && state.tab === 'light' && !state.original ? FL.lamps(q) : [];
+    document.querySelectorAll('.lamp').forEach((n, i) => {
+      const l = lamps[i];
+      n.style.display = l ? 'block' : 'none';
+      if (!l) return;
+      n.style.left = `${l.x * 100}%`;
+      n.style.top = `${l.y * 100}%`;
+      n.style.setProperty('--c', `rgb(${l.rgb.map((v) => Math.round(v * 255)).join()})`);
+    });
+  }
+  function lampMove(e) {
+    const q = recipe(), r = $('wrap').getBoundingClientRect(), at = (v) => Math.round(clamp(v, 0, 1) * 1000) / 10;
+    q['lightX' + drag.n] = at((e.clientX - drag.dx - r.left) / r.width);
+    q['lightY' + drag.n] = at((e.clientY - drag.dy - r.top) / r.height);
+    placeLamps();
+    onChange();
+  }
+
   /* ---------- Tab Khung: khung film, dấu ngày, nền theo tỉ lệ ---------- */
   function textRow(label, placeholder, get, set) {
     const inp = el('input', { type: 'text', maxlength: '60', 'aria-label': label });
@@ -1681,7 +1742,11 @@
     const handle = e.target.closest ? e.target.closest('#cropBox') : null;
     if (main && state.tool) setOriginal(false); // sắp vẽ: phải thấy bản đang chỉnh
     if (main && state.pick && state.src) { pickColor(e); e.preventDefault(); return; }
-    if (state.tool === 'crop' && handle && e.button === 0) {
+    const lamp = main && e.target.closest ? e.target.closest('.lamp') : null;
+    if (lamp) {
+      const b = lamp.getBoundingClientRect(); // giữ khoảng lệch giữa ngón tay và tâm chấm
+      drag = { kind: 'lamp', n: lamp.dataset.lamp, dx: e.clientX - b.left - b.width / 2, dy: e.clientY - b.top - b.height / 2 };
+    } else if (state.tool === 'crop' && handle && e.button === 0) {
       drag = { kind: 'crop', h: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY, d0: { ...state.cropDraft }, rect: $('wrap').getBoundingClientRect() };
     } else if (main && state.tool === 'hair' && state.hair.mode === 'piece' && pieceDown(e)) {
       // drag do pieceDown đặt
@@ -1733,6 +1798,7 @@
     if (!drag) return;
     if (drag.kind === 'charm') own().pointerMove(e);
     else if (drag.kind === 'piece') pieceMove(e);
+    else if (drag.kind === 'lamp') lampMove(e);
     else if (drag.kind === 'pan') {
       state.view.px = drag.px + e.clientX - drag.x;
       state.view.py = drag.py + e.clientY - drag.y;
@@ -1791,7 +1857,7 @@
     drawLoupe();
     if (d.kind === 'charm') { own().pointerUp(); return; }
     if (d.kind === 'warp') { clearInterval(d.timer); syncAll(); geoChanged(); return; }
-    if (d.kind === 'piece') { syncAll(); return; }
+    if (d.kind === 'piece' || d.kind === 'lamp') { syncAll(); return; }
     if (d.kind !== 'stroke') return;
     drawPaint();
     const img = curImg();
@@ -2176,7 +2242,7 @@
       });
       markThumbs();
       if (own()) own().changed(false);
-      status(`Đã áp filter, chỉnh màu, chất liệu, nét mờ và khung cho ${state.images.length} ảnh.`);
+      status(`Đã áp filter, chỉnh màu, chất liệu, nét mờ, đèn và khung cho ${state.images.length} ảnh.`);
     });
     $('btnReset').addEventListener('click', () => {
       const img = curImg();
@@ -2184,7 +2250,7 @@
       if (img.recipe.cam !== 'none') clearCamera(img.recipe); // bỏ cả khung và ngày do máy mang theo
       for (const keys of Object.values(FL.PARTS)) FL.resetKeys(img.recipe, keys);
       syncAll(); onChange();
-      status('Đã bỏ filter, chỉnh màu, chất liệu và nét mờ.');
+      status('Đã bỏ filter, chỉnh màu, chất liệu, nét mờ và đèn.');
     });
     $('btnExportOne').addEventListener('click', () => { if (state.busy) return; if (own()) own().export(); else if (curImg()) exportImages([curImg()], null); });
     $('btnExportAll').addEventListener('click', exportAll);
@@ -2216,6 +2282,7 @@
     buildAdjustTab();
     buildTextureTab();
     buildBlurTab();
+    buildLightTab();
     buildFrameTab();
     buildLayoutTab();
     buildBrushTab();
