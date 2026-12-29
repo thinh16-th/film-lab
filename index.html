@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-title" content="Film Lab">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
-<link rel="stylesheet" href="css/app.css?v=20261229b">
+<link rel="stylesheet" href="css/app.css?v=20261229c">
 <script>
   // Màu thân máy: đặt trước khi vẽ để không nháy
   try {
@@ -49,6 +49,7 @@
       <span class="big">Lắp ảnh vào máy</span>
       <span class="sub">JPEG, PNG, WebP. Ảnh không rời khỏi máy bạn.</span>
     </button>
+    <button id="emptyShoot" class="btn">Chụp ảnh</button>
     <div id="viewport">
       <div id="wrap">
         <canvas id="view"></canvas>
@@ -80,8 +81,11 @@
     <div id="print" aria-hidden="true"><img alt=""><span></span></div>
   </main>
 
+  <section id="shoot" aria-label="Chụp ảnh"></section>
+
   <aside id="right">
     <nav id="tabs" role="tablist" aria-label="Công cụ">
+      <button class="tab" data-tab="shoot" role="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m14.500 7.500 5 9M9.500 7.500h10M7 12l5-8.500M9.500 16.500l-5-9M14.500 16.500h-10M17 12l-5 8.500"/></svg><span>Chụp</span></button>
       <button class="tab" data-tab="camera" role="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6 9.500 3.500h5L16 6h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><circle cx="12" cy="13" r="4"/></svg><span>Máy ảnh</span></button>
       <button class="tab" data-tab="filter" role="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="5"/><circle cx="8" cy="15" r="5"/><circle cx="16" cy="15" r="5"/></svg><span>Filter</span></button>
       <button class="tab" data-tab="adjust" role="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 5h-8M9 5H3M21 12h-4M13 12H3M21 19H11M7 19H3"/><circle cx="11" cy="5" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="19" r="2"/></svg><span>Chỉnh</span></button>
@@ -94,6 +98,7 @@
       <button class="tab" data-tab="layout" role="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></svg><span>Bố cục</span></button>
       <button class="tab" data-tab="collage" role="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="18" rx="1.500"/><rect x="14" y="3" width="7" height="7.500" rx="1.500"/><rect x="14" y="13.500" width="7" height="7.500" rx="1.500"/></svg><span>Ghép</span></button>
     </nav>
+    <div id="panel-shoot" class="panel"><p class="hint">Chọn máy, ngắm rồi chụp. Ảnh nằm trong cuộn phim của trình duyệt này; bấm Lưu để đưa vào thư viện. Trình duyệt có thể tự xoá cuộn nếu lâu không mở trang.</p></div>
     <div id="panel-camera" class="panel"></div>
     <div id="panel-filter" class="panel"></div>
     <div id="panel-adjust" class="panel"></div>
@@ -144,21 +149,22 @@
   </div>
 </dialog>
 
-<script src="js/presets.js?v=20261229b"></script>
-<script src="js/analyze.js?v=20261229b"></script>
-<script src="js/geometry.js?v=20261229b"></script>
-<script src="js/meta.js?v=20261229b"></script>
-<script src="js/frames.js?v=20261229b"></script>
-<script src="js/cameras.js?v=20261229b"></script>
-<script src="js/shaders.js?v=20261229b"></script>
-<script src="js/engine.js?v=20261229b"></script>
-<script src="js/match.js?v=20261229b"></script>
-<script src="js/templates.js?v=20261229b"></script>
-<script src="js/charms.js?v=20261229b"></script>
-<script src="js/collage.js?v=20261229b"></script>
-<script src="js/detect.js?v=20261229b"></script>
-<script src="js/select.js?v=20261229b"></script>
-<script src="js/makeup.js?v=20261229b"></script>
-<script src="js/ui.js?v=20261229b"></script>
+<script src="js/presets.js?v=20261229c"></script>
+<script src="js/analyze.js?v=20261229c"></script>
+<script src="js/geometry.js?v=20261229c"></script>
+<script src="js/meta.js?v=20261229c"></script>
+<script src="js/frames.js?v=20261229c"></script>
+<script src="js/cameras.js?v=20261229c"></script>
+<script src="js/shaders.js?v=20261229c"></script>
+<script src="js/engine.js?v=20261229c"></script>
+<script src="js/match.js?v=20261229c"></script>
+<script src="js/templates.js?v=20261229c"></script>
+<script src="js/charms.js?v=20261229c"></script>
+<script src="js/collage.js?v=20261229c"></script>
+<script src="js/detect.js?v=20261229c"></script>
+<script src="js/select.js?v=20261229c"></script>
+<script src="js/makeup.js?v=20261229c"></script>
+<script src="js/shoot.js?v=20261229c"></script>
+<script src="js/ui.js?v=20261229c"></script>
 </body>
 </html>

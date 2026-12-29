@@ -87,6 +87,7 @@
   const controls = []; // {sync()}
   let engine = null;
   let collage = null;
+  let shoot = null;
   /** Tab tự vẽ vùng xem riêng (Ghép), hoặc null. */
   const own = () => (state.tab === 'collage' ? collage : null);
 
@@ -405,6 +406,33 @@
   function resetView() { state.view = { zoom: 1, px: 0, py: 0 }; layoutView(); }
 
   /* ---------- Nạp ảnh ---------- */
+  /** Đọc một file ảnh thành mục trong danh sách. */
+  async function makeImage(f) {
+    const bmp = await toBitmap(f, { imageOrientation: 'from-image' });
+    const side = Math.min(bmp.width, bmp.height), tc = makeCanvas(168, 168), tx = tc.getContext('2d');
+    tx.imageSmoothingQuality = 'high';
+    tx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 168, 168);
+    const exif = f.type === 'image/jpeg' ? FL.readExif(await f.slice(0, 262144).arrayBuffer()) : {};
+    const shot = exif.date ? new Date(exif.date.replace(' ', 'T')) : new Date(f.lastModified);
+    const img = {
+      thumb: tc.toDataURL('image/jpeg', 0.85),
+      file: f, name: f.name, url: URL.createObjectURL(f),
+      recipe: FL.normalizeRecipe(null), w: bmp.width, h: bmp.height,
+      geo: G.defaults(), strokes: [], eraseVer: 0,
+      subject: null,             // vùng chủ thể do model nhận diện, theo toạ độ ảnh gốc
+      sel: null,                 // vùng chọn đã gộp, dựng lại khi null
+      pieces: [],                // mẫu tóc đã dán
+      match: null,               // {ref, full, amt}: phần Chỉnh dò theo ảnh mẫu và mức giống
+      warp: null, warpHist: [],  // lưới kéo bóp và các bước để hoàn tác
+      lens: LENS(),
+      exif, shot,                // thông tin chụp, chỉ đọc máy, thông số và giờ
+    };
+    img.hist = freshHist(img);
+    bmp.close();
+    return img;
+  }
+  const freshHist = (img) => ({ list: [snap(img)], at: 0 });
+
   async function addFiles(fileList) {
     const files = Array.from(fileList);
     if (!files.length) return;
@@ -413,28 +441,7 @@
     for (const f of files) {
       if (!ACCEPT.includes(f.type)) { bad.push(f.name); continue; }
       try {
-        const bmp = await toBitmap(f, { imageOrientation: 'from-image' });
-        const side = Math.min(bmp.width, bmp.height), tc = makeCanvas(168, 168), tx = tc.getContext('2d');
-        tx.imageSmoothingQuality = 'high';
-        tx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 168, 168);
-        const exif = f.type === 'image/jpeg' ? FL.readExif(await f.slice(0, 262144).arrayBuffer()) : {};
-        const shot = exif.date ? new Date(exif.date.replace(' ', 'T')) : new Date(f.lastModified);
-        const img = {
-          thumb: tc.toDataURL('image/jpeg', 0.85),
-          file: f, name: f.name, url: URL.createObjectURL(f),
-          recipe: FL.normalizeRecipe(null), w: bmp.width, h: bmp.height,
-          geo: G.defaults(), strokes: [], eraseVer: 0,
-          subject: null,             // vùng chủ thể do model nhận diện, theo toạ độ ảnh gốc
-          sel: null,                 // vùng chọn đã gộp, dựng lại khi null
-          pieces: [],                // mẫu tóc đã dán
-          match: null,               // {ref, full, amt}: phần Chỉnh dò theo ảnh mẫu và mức giống
-          warp: null, warpHist: [],  // lưới kéo bóp và các bước để hoàn tác
-          lens: LENS(),
-          exif, shot,                // thông tin chụp, chỉ đọc máy, thông số và giờ
-        };
-        img.hist = { list: [snap(img)], at: 0 };
-        state.images.push(img);
-        bmp.close();
+        state.images.push(await makeImage(f));
       } catch (e) {
         bad.push(f.name);
       }
@@ -2139,6 +2146,7 @@
     }
     for (const p of document.querySelectorAll('.panel')) p.classList.toggle('on', p.id === 'panel-' + t);
     document.body.classList.toggle('mode-collage', t === 'collage');
+    document.body.classList.toggle('mode-shoot', t === 'shoot');
     const tb = document.querySelector('.tab.on'), bar = $('tabs');
     bar.scrollTo({ left: tb.offsetLeft - (bar.clientWidth - tb.offsetWidth) / 2, behavior: 'smooth' });
     state.view = { zoom: 1, px: 0, py: 0 };
@@ -2153,6 +2161,7 @@
     }
     layoutView();
     updateCursor();
+    if (t === 'shoot') shoot.enter(); else shoot.leave();
   }
 
   function syncAll() {
@@ -2178,16 +2187,16 @@
 
   /** Render một ảnh ở kích thước gốc. Trả về {blob, shrunk}. */
   async function renderFull(img, ext, quality) {
+    const styled = img.recipe.frameStyle !== 'none';
+    if (styled) await loadFrameFonts(img.recipe.frameStyle); // tải trước: từ lúc đọc xong ảnh phải vẽ một mạch, vì tab Chụp dùng chung bộ vẽ
     const bmp = await decode(img, engine.maxSize);
     try {
       const st = buildStage(img, bmp, {});
       engine.setImage(st.content);
       engine.setMask(st.mask);
-      const styled = img.recipe.frameStyle !== 'none';
       engine.render(img.recipe, { lens: img.lens, noFrame: styled, stamp: stampOf(img, true) });
       let blob;
       if (styled) {
-        await loadFrameFonts(img.recipe.frameStyle);
         const c = makeCanvas(1, 1);
         drawFrame(c, img, engine.maxSize);
         blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Không tạo được file ảnh.'))), MIME[ext], quality));
@@ -2313,6 +2322,7 @@
 
   function bind() {
     for (const id of ['btnAdd', 'empty']) $(id).addEventListener('click', () => $('fileInput').click());
+    $('emptyShoot').addEventListener('click', () => setTab('shoot'));
     for (const b of document.querySelectorAll('#bodies button')) b.addEventListener('click', () => setBody(b.dataset.body));
     $('btnHelp').addEventListener('click', () => {
       const on = document.body.classList.toggle('show-help');
@@ -2436,6 +2446,8 @@
       exportFormat: () => ({ ext: $('fmt').value, mime: MIME[$('fmt').value], quality: exportQuality() }),
       ui: { sliderRow, selectRow, colorRow, checkRow, button, section, seg, pair, hint, controls },
     });
+    shoot = FL.initShoot({ $, el, state, status, makeCanvas, makeImage, freshHist, renderFull, rebuild, download,
+      openImage: async (img) => { state.images.push(img); renderThumbs(); setTab('camera'); await select(state.images.length - 1); } });
     if (TOUCH) engine.maxSize = Math.min(engine.maxSize, 4096); // iPhone giới hạn canvas ~16,7 triệu điểm ảnh
     setBody(document.documentElement.dataset.body);
     loadSaved();
