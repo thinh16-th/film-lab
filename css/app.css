@@ -237,6 +237,18 @@ h3 { margin: 0; font-size: 14px; font-weight: 700; }
 .action { width: calc(100% - 28px) !important; margin: 10px 14px; white-space: normal; }
 .strip, .catChips { display: none; }
 
+/* Theo ảnh mẫu: ảnh, nút, bảng % giống */
+.refBox { padding: 10px 14px 12px; border-bottom: 1px solid var(--groove); }
+.refBox h3 { margin-bottom: 6px; }
+.refRow { display: flex; align-items: center; gap: 10px; } .refRow .btnRow { flex: 1; margin: 0 0 6px; } .refRow .btnRow .btn { flex: 1 1 100%; }
+.refPic { flex: none; max-width: 96px; max-height: 120px; border-radius: 6px; }
+.scoreTop, .score { display: grid; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.scoreTop { grid-template-columns: 1fr auto; margin: 8px 0 4px; font-weight: 700; } .scoreTop b { font-size: 16px; }
+.score { grid-template-columns: 82px minmax(0, 1fr) 96px; min-height: 24px; } .score span:last-child { text-align: right; }
+/* thanh đậm: sau khi áp; vạch: trước khi áp */
+.score i { position: relative; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--accent) var(--b), var(--groove) var(--b)); }
+.score i::after { content: ""; position: absolute; left: var(--a); top: -3px; width: 2px; height: 14px; margin-left: -1px; background: var(--text); }
+.scores .hint { margin: 6px 0 0; }
 /* Ô ảnh mẫu của filter và tóc */
 .strength { display: flex; align-items: center; gap: 8px; margin: 8px 14px 0; } .strength .row { flex: 1; } .star { width: 40px; padding: 0; font-size: 18px; line-height: 1; }
 .filters { padding: 0 14px; }
@@ -457,7 +469,7 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
   .dial.hsl i { background: conic-gradient(#e2574c, #e2c04c, #5cb85c, #4cc3c9, #5470d6, #b45cc9, #e2574c); }
   .dial.split i { background: linear-gradient(135deg, #3f7f8c 50%, #e2a35c 50%); }
 
-  .catChips { display: flex; gap: 6px; overflow: auto hidden; margin-right: 96px; padding: 5px 0 5px 10px; scrollbar-width: none; }
+  .catChips { flex: none; display: flex; gap: 6px; overflow: auto hidden; margin-right: 96px; padding: 5px 0 5px 10px; scrollbar-width: none; }
   #panel-filter.on, #panel-camera.on { display: flex; flex-direction: column; }
   .strength, .camParts { order: 3; margin: 0 12px; }
   .phoneHead { display: block; line-height: 42px; }
@@ -468,7 +480,9 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
   .tile { flex: none; width: 66px; font-size: 11px; } .tile.cam { width: 92px; } .cam span { display: none; } .cam b { font-size: 12px; }
   .frames { display: flex; overflow: auto hidden; margin: 0 -12px 4px; padding: 3px 12px; scrollbar-width: none; } .frames .tile { width: 78px; }
   .hairs { display: flex; overflow: auto hidden; scrollbar-width: none; padding: 3px; margin: 2px 0; } .hairs .tile { width: 58px; } .hairs .tile span { display: none; }
-  .mineBox { display: none; margin: 0; border: 0; }
+  .mineBox, .refBox { display: none; margin: 0; border: 0; }
+  .refBox { padding: 4px 12px 8px; } .refBox h3 { display: none; } .refPic { max-width: 72px; max-height: 88px; } .refRow .btnRow .btn { flex: 1 1 40%; }
+  .show-ref .refBox { display: block; } .show-ref .filters, .show-ref .strength { display: none; }
   .show-mine .mineBox { display: block; } .show-mine .filters, .show-mine .strength { display: none; }
 
   .seg.modes { margin: 5px 96px 2px 10px; }

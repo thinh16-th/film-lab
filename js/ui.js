@@ -79,6 +79,7 @@
     raf: 0,
     saved: [],
     sug: null,
+    ref: null,       // ảnh mẫu để lấy màu: {id, name, canvas, read}
     baseCache: { key: '', canvas: null },
     paintCache: { key: '', n: 0, canvas: null },
     collage: null,   // do collage.js khởi tạo
@@ -311,7 +312,7 @@
 
   /* ---------- Hoàn tác cho filter, chỉnh, chất liệu, khung, bố cục (nét cọ có hoàn tác riêng) ---------- */
   const HIST_MAX = 60;
-  const snap = (img) => JSON.stringify({ recipe: img.recipe, geo: img.geo });
+  const snap = (img) => JSON.stringify({ recipe: img.recipe, geo: img.geo, match: img.match || null });
   let histTimer = 0, histFor = null;
   /** Ghi một bước nếu có gì đổi. */
   function commit(img) {
@@ -352,7 +353,7 @@
     exitCrop(false);
     setOriginal(false);
     const old = JSON.parse(h.list[h.at]);
-    img.recipe = old.recipe; img.geo = old.geo;
+    img.recipe = old.recipe; img.geo = old.geo; img.match = old.match;
     syncAll(); markThumbs(); rebuild();
     status(step < 0 ? 'Đã hoàn tác.' : 'Đã làm lại.');
   }
@@ -426,6 +427,7 @@
           subject: null,             // vùng chủ thể do model nhận diện, theo toạ độ ảnh gốc
           sel: null,                 // vùng chọn đã gộp, dựng lại khi null
           pieces: [],                // mẫu tóc đã dán
+          match: null,               // {ref, full, amt}: phần Chỉnh dò theo ảnh mẫu và mức giống
           warp: null, warpHist: [],  // lưới kéo bóp và các bước để hoàn tác
           lens: LENS(),
           exif, shot,                // thông tin chụp, chỉ đọc máy, thông số và giờ
@@ -650,7 +652,7 @@
   const TAB_PARTS = {
     camera: { used: (i) => i.recipe.cam !== 'none', clear: (i) => clearCamera(i.recipe) },
     filter: { used: (i) => i.recipe.preset !== 'none', clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.filter) },
-    adjust: { used: (i) => FL.keysChanged(i.recipe, FL.PARTS.adjust), clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.adjust) },
+    adjust: { used: (i) => FL.keysChanged(i.recipe, FL.PARTS.adjust), clear: (i) => { FL.resetKeys(i.recipe, FL.PARTS.adjust); i.match = null; } },
     texture: { used: (i) => TEXTURE_ON(i.recipe), clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.texture) },
     brush: { used: (i) => TAB_MODES.brush.some((t) => toolUsed(i, t)), clear: () => TAB_MODES.brush.forEach(clearTool) },
     makeup: { used: (i) => TAB_MODES.makeup.some((t) => toolUsed(i, t)), clear: () => TAB_MODES.makeup.forEach(clearTool) },
@@ -763,7 +765,7 @@
   function tileStrip(panel) {
     const chips = el('div', { class: 'catChips' }), strip = el('div', { class: 'filters' });
     const jump = (node, b) => {
-      panel.classList.remove('show-mine');
+      panel.classList.remove('show-mine', 'show-ref');
       for (const c of chips.children) c.setAttribute('aria-pressed', c === b ? 'true' : 'false');
       const left = node.offsetLeft - strip.offsetLeft - 12;
       strip.scrollTo({ left, behavior: Math.abs(left - strip.scrollLeft) < strip.clientWidth * 2 ? 'smooth' : 'instant' }); // nhóm ở xa thì nhảy thẳng, cuộn mượt mất vài giây
@@ -903,11 +905,17 @@
     for (const cat of FL.PRESET_CATS) group(cat.name, [...FL.PRESETS.filter((p) => p.cat === cat.id), ...(cat.also || []).map(FL.presetById)].map((p) => filterTile(p.id, p.name).btn));
     syncFavs();
 
-    const mineChip = el('button', { class: 'chip', text: 'Của tôi', onclick: () => {
-      for (const c of chips.children) c.setAttribute('aria-pressed', c === mineChip ? 'true' : 'false');
-      panel.classList.add('show-mine');
-    } });
-    chips.append(mineChip);
+    // điện thoại: hai mục này thay chỗ dải ô filter
+    const viewChip = (text, cls) => {
+      const chip = el('button', { class: 'chip', text, onclick: () => {
+        for (const c of chips.children) c.setAttribute('aria-pressed', c === chip ? 'true' : 'false');
+        panel.classList.remove('show-mine', 'show-ref');
+        panel.classList.add(cls);
+      } });
+      return chip;
+    };
+    chips.prepend(viewChip('Theo ảnh mẫu', 'show-ref'));
+    chips.append(viewChip('Của tôi', 'show-mine'));
     const star = el('button', { class: 'btn small star', onclick: () => {
       const id = recipe().preset, i = favs.indexOf(id);
       if (i >= 0) favs.splice(i, 1); else favs.unshift(id);
@@ -931,7 +939,157 @@
       thumbEngine.render(FL.normalizeRecipe({ v: 2, preset: t.id }), {});
       t.canvas.getContext('2d').drawImage(thumbEngine.canvas, 0, 0);
     } };
-    panel.append(chips, strength, strip, buildMine(), hint('Filter chỉ đổi màu, không đụng phần Chỉnh và Chất liệu.'));
+    panel.append(chips, buildMatch(), strength, strip, buildMine(), hint('Filter chỉ đổi màu, không đụng phần Chỉnh và Chất liệu.'));
+  }
+
+  /* ---------- Theo ảnh mẫu (tính toán ở match.js) ---------- */
+  let matchEngine = null, refId = 0;
+  const boxed = (src, side) => { const k = Math.min(1, side / Math.max(src.width, src.height)); return shrink(src, Math.max(1, Math.round(src.width * k)), Math.max(1, Math.round(src.height * k))); };
+  const pixels = (c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  /** Chỉ phần màu của công thức: hạt, nét mờ, đèn, khung không tính vào % giống. */
+  const lookOf = (q) => { const o = FL.normalizeRecipe({ v: 2 }); for (const k of [...FL.PARTS.filter, ...FL.PARTS.adjust]) o[k] = q[k]; return o; };
+  /** Ghép ảnh mẫu đang chọn với một ảnh. shot(recipe) vẽ ảnh đó ở cỡ nhỏ và đọc lại điểm ảnh. */
+  function pairWith(src) {
+    const small = boxed(src, 96);
+    if (!matchEngine) matchEngine = new FL.Engine(makeCanvas(1, 1));
+    const e = matchEngine;
+    const shot = (q) => {
+      if (e.owner !== small) { e.setImage(small); e.owner = small; }
+      e.render(q, { noFrame: true });
+      const buf = new Uint8Array(e.width * e.height * 4);
+      e.gl.readPixels(0, 0, e.width, e.height, e.gl.RGBA, e.gl.UNSIGNED_BYTE, buf);
+      return buf;
+    };
+    const base = shot(FL.normalizeRecipe({ v: 2 })), m = FL.look.matcher(state.ref.read, base);
+    return { m, shot, before: m.score(base) };
+  }
+  /** Bản ghép của ảnh đang mở, giữ lại để chấm % ngay khi kéo thanh trượt. */
+  function currentPair() {
+    if (!state.ref || !state.src) return null;
+    const c = state.pair;
+    if (!c || c.src !== state.src || c.ref !== state.ref) state.pair = { src: state.src, ref: state.ref, ...pairWith(state.src) };
+    return state.pair;
+  }
+  function setAdjust(img, adj) { for (const k of FL.PARTS.adjust) img.recipe[k] = clone(adj[k]); }
+
+  async function setRef(file) {
+    if (state.busy) return;
+    if (!ACCEPT.includes(file.type)) { status('Ảnh mẫu phải là JPEG, PNG hoặc WebP.', true); return; }
+    try {
+      const bmp = await toBitmap(file, { imageOrientation: 'from-image' }), canvas = boxed(bmp, 400);
+      bmp.close();
+      state.ref = { id: ++refId, name: file.name || 'Ảnh mẫu', canvas, read: FL.look.read(pixels(canvas), pixels(boxed(canvas, 96))) };
+    } catch (e) { status(`Không đọc được ảnh mẫu: ${e.message}`, true); return; }
+    syncAll();
+    if (curImg()) await runMatch();
+    else status('Đã nhận ảnh mẫu. Hãy thêm ảnh của bạn để áp màu.');
+  }
+  async function runMatch() {
+    const img = curImg();
+    if (!img || !state.src || !state.ref || state.busy) return;
+    setOriginal(false);
+    flushHist();
+    setBusy(true);
+    status('Đang dò màu theo ảnh mẫu…', false, true);
+    try {
+      const p = currentPair(), full = await FL.look.solve(p.m, p.shot);
+      FL.resetKeys(img.recipe, FL.PARTS.filter);
+      setAdjust(img, full);
+      img.match = { ref: state.ref.id, full, amt: 100 };
+      commit(img);
+      status(`Đã áp màu ảnh mẫu: giống ${p.before.total}% → ${p.m.score(p.shot(lookOf(img.recipe))).total}%.`);
+    } catch (e) {
+      status(`Không dò được màu: ${e.message}`, true);
+    } finally {
+      setBusy(false);
+      markThumbs();
+    }
+  }
+  /** Áp cả lô: dò riêng cho từng ảnh để cả bộ ra cùng tông, rồi cộng phần user tự chỉnh thêm ở ảnh đang mở. */
+  async function matchAll(from) {
+    const base = FL.look.at(from.match.full, from.match.amt), mine = {}, failed = [];
+    for (const k of FL.PARTS.adjust) mine[k] = from.recipe[k];
+    let sum = 0, n = 0;
+    setBusy(true);
+    try {
+      for (const [i, img] of state.images.entries()) {
+        if (img === from) continue;
+        status(`Đang dò màu ảnh ${i + 1}/${state.images.length}…`, false, true);
+        try {
+          const bmp = await decode(img, 400), p = pairWith(bmp);
+          bmp.close();
+          const full = await FL.look.solve(p.m, p.shot);
+          setAdjust(img, FL.look.move(mine, base, FL.look.at(full, from.match.amt)));
+          img.match = { ref: state.ref.id, full, amt: from.match.amt };
+          sum += p.m.score(p.shot(lookOf(img.recipe))).total; n++;
+        } catch (e) { failed.push(img.name); }
+        commit(img);
+      }
+    } finally {
+      setBusy(false);
+      markThumbs();
+    }
+    if (failed.length) status(`Dò được ${n} ảnh. Không dò được, đang dùng công thức của ảnh đang mở: ${failed.slice(0, 3).join(', ')}`, true);
+    else status(`Đã dò riêng cho ${n} ảnh, giống ảnh mẫu trung bình ${Math.round(sum / n)}%.`);
+  }
+
+  function buildMatch() {
+    const input = el('input', { type: 'file', accept: ACCEPT.join(), hidden: '' });
+    input.addEventListener('change', () => { const f = input.files[0]; input.value = ''; if (f) setRef(f); });
+    const pic = makeCanvas(1, 1), choose = button('Chọn ảnh mẫu', () => input.click());
+    pic.className = 'refPic';
+    const run = button('Áp màu ảnh mẫu', runMatch, 'primary'), off = button('Bỏ màu mẫu', () => {
+      TAB_PARTS.adjust.clear(curImg());
+      syncAll(); onChange();
+    });
+    const amt = sliderRow('Mức giống', [0, 100], () => 100, (m) => m.amt, (m, v) => {
+      const now = {};
+      for (const k of FL.PARTS.adjust) now[k] = recipe()[k];
+      setAdjust(curImg(), FL.look.move(now, FL.look.at(m.full, m.amt), FL.look.at(m.full, v)));
+      m.amt = v;
+    }, { target: () => (curImg() && curImg().match) || null, after: () => { syncAll(); onChange(); } });
+    const intro = note(TOUCH ? 'Chọn một ảnh có màu bạn thích, app dò ra công thức cho ảnh của bạn.' : 'Chọn hoặc dán (Ctrl+V) một ảnh có màu bạn thích, app dò ra công thức cho ảnh của bạn.');
+    const total = el('b'), rows = el('div'), miss = el('p', { class: 'hint lead' });
+    const table = el('div', { class: 'scores' }, [el('div', { class: 'scoreTop' }, [el('span', { text: 'Giống ảnh mẫu' }), total]), rows, miss]);
+    const arrow = (a, b) => (a === b ? `${b}%` : `${a}% → ${b}%`);
+    let timer = 0;
+    const show = () => {
+      timer = 0;
+      let p = null;
+      try { p = !state.busy && state.tab === 'filter' && curImg() ? currentPair() : null; } catch (e) { /* thiếu bộ nhớ GPU: không chấm điểm được */ }
+      if (!p) return;
+      const now = p.m.score(p.shot(lookOf(recipe()))), was = new Map(p.before.rows.map((r) => [r.id, r.pct]));
+      total.textContent = arrow(p.before.total, now.total);
+      rows.replaceChildren(...now.rows.map((r) => {
+        const a = was.has(r.id) ? was.get(r.id) : r.pct;
+        return el('div', { class: 'score', title: `Trước ${a}%, sau ${r.pct}%` }, [el('span', { text: r.name }), el('i', { style: `--a:${a}%;--b:${r.pct}%`, 'aria-hidden': 'true' }), el('span', { text: arrow(a, r.pct) })]);
+      }));
+      const names = p.m.missing.map((k) => FL.HSL_BANDS.find((b) => b.key === k).label.toLowerCase());
+      miss.textContent = names.length ? `Ảnh mẫu không có màu ${names.join(', ')} nên không tính các màu này.` : '';
+      table.style.display = '';
+    };
+    marks.push(() => {
+      const img = curImg(), ref = state.ref;
+      if (!ref || !img) table.style.display = 'none';
+      else if (!timer) timer = setTimeout(show, 60);
+    });
+    controls.push({ sync: () => {
+      const img = curImg(), ref = state.ref, vis = (n, v) => { n.style.display = v ? '' : 'none'; };
+      if (ref && pic.of !== ref) { pic.width = ref.canvas.width; pic.height = ref.canvas.height; pic.getContext('2d').drawImage(ref.canvas, 0, 0); pic.of = ref; }
+      vis(pic, ref); vis(intro, !ref); vis(run, ref); vis(off, img && img.match); vis(amt, img && img.match);
+      choose.textContent = ref ? 'Đổi ảnh mẫu' : 'Chọn ảnh mẫu';
+      choose.disabled = off.disabled = state.busy;
+      run.disabled = !img || state.busy;
+      run.textContent = img && img.match && ref && img.match.ref === ref.id ? 'Dò lại' : 'Áp màu ảnh mẫu';
+    } });
+    window.addEventListener('paste', (e) => {
+      if (state.tab !== 'filter' || !e.clipboardData) return;
+      const f = [...e.clipboardData.files].find((x) => x.type.startsWith('image/'));
+      if (f) { e.preventDefault(); setRef(f); }
+    });
+    return el('div', { class: 'refBox' }, [el('h3', { text: 'Theo ảnh mẫu' }), intro,
+      el('div', { class: 'refRow' }, [pic, el('div', { class: 'btnRow' }, [choose, run, off]), input]), amt, table,
+      hint('Kết quả nằm ở các thanh trượt trong tab Chỉnh, sửa tiếp được; nó thay filter và phần chỉnh đang có. 100% là trùng với ảnh mẫu ở mục đó. Hai ảnh khác cảnh thì khó lên 100%. Hạt, đèn, nét mờ và khung không tính.')]);
   }
 
   function applyPreset(id) {
@@ -1089,6 +1247,7 @@
           const img = curImg();
           if (!img) return;
           img.recipe = clone(s.recipe);
+          img.match = null;
           syncAll(); onChange();
         }, 'small'),
         el('button', { class: 'btn small', text: 'Xoá', 'aria-label': `Xoá ${s.name}`, onclick: () => {
@@ -2231,15 +2390,19 @@
       if (e.key === ' ') { state.space = false; updateCursor(); }
     });
 
-    $('btnApplyAll').addEventListener('click', () => {
-      const r = recipe();
-      if (!r) return;
+    $('btnApplyAll').addEventListener('click', async () => {
+      const r = recipe(), from = curImg();
+      if (!r || state.busy) return;
+      const byRef = !!from.match && !!state.ref && from.match.ref === state.ref.id && state.images.length > 1;
+      flushHist();
       state.images.forEach((img, i) => {
         if (img === curImg()) return;
         img.recipe = clone(r);
+        img.match = null;
         if (r.seed || r.leak) img.recipe.seed = (r.seed + (i + 1) * 37) % 1000; // vệt sáng, bụi mỗi ảnh một chỗ
-        commit(img);
+        if (!byRef) commit(img);
       });
+      if (byRef) { await matchAll(from); return; }
       markThumbs();
       if (own()) own().changed(false);
       status(`Đã áp filter, chỉnh màu, chất liệu, nét mờ, đèn và khung cho ${state.images.length} ảnh.`);
@@ -2249,6 +2412,7 @@
       if (!img) return;
       if (img.recipe.cam !== 'none') clearCamera(img.recipe); // bỏ cả khung và ngày do máy mang theo
       for (const keys of Object.values(FL.PARTS)) FL.resetKeys(img.recipe, keys);
+      img.match = null;
       syncAll(); onChange();
       status('Đã bỏ filter, chỉnh màu, chất liệu, nét mờ và đèn.');
     });
