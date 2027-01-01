@@ -51,6 +51,7 @@ void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }
   /* Pass 1: chỉnh màu. Ảnh nguồn nạp không lật nên lật trục y ở đây. */
   const color = HEAD + `
 uniform sampler2D uSrc;
+uniform vec4 uSrcRect; // phần nguồn được lấy (x, y, rộng, cao), gốc trên trái; rộng âm là lật gương
 uniform float uStrength, uExposure, uContrast, uHighlights, uShadows, uFade;
 uniform float uTemp, uTint, uSat, uVib, uDensity, uBurn;
 uniform mat3 uMix;
@@ -109,7 +110,7 @@ vec3 relight(vec3 c){
 }
 
 void main(){
-  vec3 o = texture(uSrc, vec2(vUv.x, 1.0 - vUv.y)).rgb;
+  vec3 o = texture(uSrc, uSrcRect.xy + vec2(vUv.x, 1.0 - vUv.y) * uSrcRect.zw).rgb;
   vec3 c = uLamps > 0 ? relight(o) : o;
 
   // Phơi sáng: +-1.5 stop
@@ -295,7 +296,7 @@ uniform float uHalAmt, uVignette;
 uniform float uGrainAmt, uGrainSize, uGrainRough;
 uniform int uTexType, uTexBlend;
 uniform float uTexAmt, uTexScale;
-uniform float uDust;
+uniform float uDust, uLofi;
 uniform sampler2D uSoftTex, uStamp;
 uniform float uBloom; // quầng trắng quanh vùng cháy sáng
 uniform float uSoft, uAberr, uFlash, uLeak, uGrainColor; // uGrainColor = 0: ảnh đen trắng, mọi hiệu ứng đều không màu
@@ -340,6 +341,16 @@ void main(){
     float e = 0.004 * uAberr;
     c.r = texture(uTex, 0.5 + (vUv - 0.5) * (1.0 - e)).r;
     c.b = texture(uTex, 0.5 + (vUv - 0.5) * (1.0 + e)).b;
+  }
+
+  // Cảm biến bé và ảnh nén: chi tiết giảm, viền gắt, màu bệt theo ô như JPEG nhỏ
+  if (uLofi > 0.0) {
+    vec2 g = uRes / max(uRes.x, uRes.y) * mix(1300.0, 330.0, uLofi);
+    #define TAP(p, r) (0.25 * (texture(uTex, (p) + vec2(r, r) / g).rgb + texture(uTex, (p) + vec2(-(r), r) / g).rgb + texture(uTex, (p) + vec2(r, -(r)) / g).rgb + texture(uTex, (p) - vec2(r, r) / g).rgb))
+    float fine = luma(TAP(vUv, 0.3)), wide = luma(TAP(vUv, 1.3));
+    vec3 k = TAP((floor(vUv * g / 3.0) + 0.5) * 3.0 / g, 0.9);
+    vec3 low = vec3(fine + 0.55 * (fine - wide)) + mix(TAP(vUv, 1.3) - wide, k - luma(k), 0.65);
+    c = mix(c, clamp(low + c - texture(uTex, vUv).rgb, 0.0, 1.0), min(1.0, uLofi * 3.0)); // giữ phần lệch màu mép đã tính ở trên
   }
 
   // Làm mờ vùng (trước mọi hiệu ứng để hạt vẫn phủ đều lên vùng mờ)

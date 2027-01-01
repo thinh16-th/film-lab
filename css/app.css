@@ -187,7 +187,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; m
 /* ---------- Bảng công cụ ---------- */
 #right { grid-area: right; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--seam); }
 #tabs { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; margin: 10px 10px 6px; padding: 4px; background: var(--groove); border-radius: 11px; }
-.tab { position: relative; flex: 1 1 auto; min-width: 0; min-height: 48px; padding: 4px 1px; border: 0; border-radius: 8px; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 11px; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer; }
+.tab { position: relative; flex: 1 1 auto; min-width: 0; min-height: 48px; padding: 4px 1px; border: 0; border-radius: 8px; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap; cursor: pointer; }
 .tab.on { background: var(--raised); box-shadow: 0 1px 2px rgba(0, 0, 0, .3); }
 .tab.used::after { content: ""; position: absolute; top: 5px; left: calc(50% + 11px); width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .panel { flex: 1; min-height: 0; overflow-y: auto; display: none; padding: 0 0 16px; scrollbar-width: thin; scrollbar-color: var(--seam) transparent; overscroll-behavior: contain; }
@@ -376,37 +376,67 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
 @keyframes feed { from { transform: translateY(-60%); clip-path: inset(60% 0 0 0); } to { transform: none; clip-path: inset(0 -10px -10px -10px); } }
 
 /* ---------- Máy tính bảng và điện thoại nằm ngang ---------- */
-/* ---------- Tab Chụp ---------- */
+/* ---------- Tab Chụp: nền tối, khung ngắm là chính ---------- */
 #panel-shoot { padding: 0 14px; }
-#emptyShoot { align-self: start; margin-top: -40px; }
+#groups { display: none; }
+body:not(.has-image) #stage { align-content: center; }
+#emptyShoot { margin: 0 0 12px; }
 .has-image #emptyShoot { display: none; }
-#shoot { display: none; position: relative; z-index: 20; grid-area: 2 / 1 / 4 / 3; min-width: 0; min-height: 0; flex-direction: column; background: var(--body); }
+#shoot { display: none; position: relative; z-index: 20; grid-area: 2 / 1 / 4 / 3; min-width: 0; min-height: 0; flex-direction: column; background: #131416; color: #f2f1ed; touch-action: manipulation; }
 #shoot [hidden] { display: none !important; }
-.mode-shoot #shoot { display: flex; } .mode-shoot .lcd { z-index: 40; }
+.mode-shoot { background: #131416; } .mode-shoot #shoot { display: flex; } .mode-shoot .lcd { z-index: 40; }
+#shoot :focus-visible { outline-color: #ffb59c; }
 #shoot video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.shTop { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; padding: 2px 10px; background: var(--stage); color: var(--stage-text); }
-.shBtn { min-width: 44px; min-height: 44px; padding: 0 8px; border: 0; background: none; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; font-weight: 600; cursor: pointer; }
-.shBtn[aria-pressed=true] { color: #ffb59c; } .shBtn.tall { flex-direction: column; gap: 2px; padding: 0; font-size: 11px; white-space: nowrap; } .shBtn:disabled { opacity: .4; }
-.shView { position: relative; flex: 1; min-height: 0; background: var(--stage); display: grid; place-items: center; overflow: hidden; container-type: size; }
-.shFinder { --r: .75; position: relative; width: min(100cqw, 100cqh * var(--r)); overflow: hidden; }
+.shTop { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 48px; padding: 2px 8px; background: #131416; color: #f2f1ed; }
+.shBtn { min-width: 44px; min-height: 44px; padding: 0 8px; border: 0; background: none; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; font-weight: 600; cursor: pointer; }
+.shBtn.lit { color: #ffc26b; } .shBtn[aria-expanded=true] { background: #33363a; }
+.shBtn.round { width: 44px; padding: 0; border-radius: 50%; background: rgba(19, 20, 22, .72); }
+.shClose { display: none; }
+.shView { --r: .75; position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; container-type: size; touch-action: none; user-select: none; -webkit-user-select: none; }
+.shFinder { position: relative; width: min(100cqw, 100cqh * var(--r)); overflow: hidden; border-radius: 6px; transition: opacity 160ms; }
+.shFinder.off { opacity: .25; }
 .shFinder canvas { display: block; width: 100%; height: 100%; }
+.shOver { position: absolute; width: min(100cqw, 100cqh * var(--r)); height: min(100cqh, 100cqw / var(--r)); min-width: min(100cqw, 300px); pointer-events: none; } .shOver > * { pointer-events: auto; }
 .shGrid { position: absolute; inset: 0; background: linear-gradient(90deg, transparent calc(33.33% - 1px), rgba(255, 255, 255, .5) 33.33%, transparent calc(33.33% + 1px), transparent calc(66.66% - 1px), rgba(255, 255, 255, .5) 66.66%, transparent calc(66.66% + 1px)), linear-gradient(transparent calc(33.33% - 1px), rgba(255, 255, 255, .5) 33.33%, transparent calc(33.33% + 1px), transparent calc(66.66% - 1px), rgba(255, 255, 255, .5) 66.66%, transparent calc(66.66% + 1px)); }
 .shSafe { position: absolute; display: none; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .55); outline: 1px solid rgba(255, 255, 255, .7); }
-.shBlink { position: absolute; inset: 0; background: #000; opacity: 0; } .shBlink.go { animation: shblink 220ms ease-out; }
+.shBlink { position: absolute; inset: 0; background: #000; opacity: 0; } .shBlink.go { animation: shblink 160ms ease-out; }
 @keyframes shblink { from { opacity: 1; } to { opacity: 0; } }
 .shCount { position: absolute; font-size: 96px; font-weight: 700; color: #fff; text-shadow: 0 2px 12px rgba(0, 0, 0, .7); pointer-events: none; }
-.shCover { position: absolute; max-width: 340px; padding: 20px; text-align: center; color: var(--stage-text); } .shCover p { margin: 0 0 14px; } .shCover .btn { min-height: 46px; padding: 8px 22px; }
-.shSpec { position: absolute; left: 8px; right: 8px; top: 8px; padding: 10px 12px; border-radius: 8px; background: rgba(20, 21, 23, .86); color: #f4f2ec; } .shSpec pre { margin: 0 0 8px; font: 13px/1.5 var(--font-ui); white-space: pre-wrap; user-select: text; -webkit-user-select: text; } .shSpec .btn { color: var(--text); }
-.shCams { position: relative; flex: none; display: flex; gap: 6px; overflow: auto hidden; padding: 8px 10px 4px; scrollbar-width: none; } .shCams .chip { flex: none; }
-.shKeys { flex: none; display: grid; grid-template-columns: 1fr 1fr 84px 2fr; align-items: center; justify-items: center; padding: 6px 12px 10px; }
-.shRollBtn { width: 48px; height: 48px; padding: 0; border: 3px solid var(--paper); border-radius: 5px; background: var(--groove) center / cover; cursor: pointer; } .shRollBtn span { display: inline-block; min-width: 22px; padding: 0 5px; border-radius: 11px; background: var(--bezel); color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; }
-.shShut { width: 74px; height: 74px; border-radius: 50%; border: 5px solid var(--bezel); background: var(--accent); cursor: pointer; touch-action: manipulation; } .shShut:active { transform: scale(.94); } .shShut:disabled { background: var(--groove); }
-.shRoll { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; background: var(--body); } .shRoll .shTop .btn { color: var(--text); }
-.shRollGrid { flex: 1; min-height: 0; overflow: hidden auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); align-content: start; gap: 10px; padding: 12px; }
-.shCell { position: relative; padding: 5px 5px 16px; border: 0; border-radius: 2px; background: var(--paper); box-shadow: 0 1px 3px rgba(0, 0, 0, .3); cursor: pointer; } .shCell img, .shCell i { display: grid; place-items: center; width: 100%; aspect-ratio: 3 / 4; object-fit: contain; background: #2a2c2f; color: #ddd; font-style: normal; font-size: 12px; }
-.shCell.on { outline: 3px solid var(--accent); outline-offset: 1px; } .shCell .dot { position: absolute; right: 7px; bottom: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.shPhoto { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: var(--stage); -webkit-touch-callout: default; }
-.shInfo { margin: 0; padding: 8px 14px 0; color: var(--muted); min-height: 28px; } .shActs { flex: none; display: flex; gap: 8px; padding: 8px 12px 12px; } .shActs .btn { flex: 1; min-height: 46px; } .shActs .primary { flex: 2; }
+.shChip { position: absolute; top: 10px; min-height: 36px; padding: 0 12px; border: 0; border-radius: 18px; background: rgba(19, 20, 22, .72); color: #f2f1ed; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; } .shChip::after { content: ""; position: absolute; inset: -6px; }
+.shMirror { right: 10px; } .shMirror[aria-pressed=true] { color: #ffc26b; }
+.shTip { min-height: 44px; border-radius: 22px; left: 50%; top: auto; bottom: 68px; transform: translateX(-50%); max-width: calc(100% - 20px); overflow: hidden; text-overflow: ellipsis; background: #f2f1ed; color: #1b1c1e; visibility: hidden; opacity: 0; transition: opacity 160ms; } .shTip.on { visibility: visible; opacity: 1; }
+.shFlip { position: absolute; right: 10px; bottom: 10px; color: #f2f1ed; }
+.shZoom { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; gap: 2px; padding: 2px; border-radius: 24px; background: rgba(19, 20, 22, .72); touch-action: none; }
+.shZoom button { min-width: 44px; height: 44px; padding: 0 6px; border: 0; border-radius: 22px; background: none; color: #f2f1ed; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; touch-action: none; } .shZoom button[aria-pressed=true] { background: #f2f1ed; color: #1b1c1e; }
+/* thước vặn zoom: mỗi 90px là gấp đôi */
+.shDial { --at: 0px; position: absolute; left: 50%; bottom: 62px; width: 220px; height: 26px; margin-left: -110px; opacity: 0; transition: opacity 120ms; pointer-events: none !important; border-radius: 6px; background: linear-gradient(#ffc26b, #ffc26b) center / 2px 100% no-repeat, repeating-linear-gradient(90deg, rgba(255, 255, 255, .85) 0 1px, transparent 1px 9px) calc(50% + var(--at)) 100% / 90px 10px repeat-x, rgba(19, 20, 22, .6); } .shDial.on { opacity: 1; }
+.shCover { position: absolute; max-width: 340px; padding: 20px; text-align: center; } .shCover p { margin: 0 0 14px; } .shCover .btn { min-height: 46px; padding: 8px 22px; }
+.shSpec { position: absolute; left: 8px; right: 8px; top: 8px; padding: 10px 12px; border-radius: 10px; background: rgba(20, 21, 23, .92); } .shSpec pre { margin: 0 0 8px; font: 13px/1.5 var(--font-ui); white-space: pre-wrap; user-select: text; -webkit-user-select: text; } .shSpec .btn { color: var(--text); }
+.shCams { position: relative; flex: none; display: flex; gap: 4px; overflow: auto hidden; padding: 8px 10px 2px; scrollbar-width: none; }
+.shCam { position: relative; flex: none; width: 76px; padding: 4px 2px 5px; border: 0; border-radius: 10px; background: none; color: #c9c8c3; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; } .shCam .camBody { position: static; display: block; width: 48px; height: 36px; margin: 0 auto 2px; }
+.shCam[aria-pressed=true] { background: #33363a; color: #fff; } .shCam.fit::after { content: ""; position: absolute; top: 5px; right: 10px; width: 7px; height: 7px; border-radius: 50%; background: #ffc26b; }
+.shKeys { flex: none; display: grid; grid-template-columns: 1fr 88px 1fr; align-items: center; padding: 8px 22px 12px; }
+.shRollBtn { justify-self: start; width: 54px; height: 54px; padding: 0; border: 2px solid #f2f1ed; border-radius: 10px; background: #2a2c2f center / cover; cursor: pointer; } .shRollBtn span { display: inline-block; min-width: 22px; padding: 0 5px; border-radius: 11px; background: rgba(19, 20, 22, .8); color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; }
+.shShut { justify-self: center; width: 76px; height: 76px; border-radius: 50%; border: 4px solid #131416; box-shadow: 0 0 0 3px #f2f1ed; background: #f2f1ed; cursor: pointer; touch-action: manipulation; transition: transform 70ms; } .shShut:active { transform: scale(.9); } .shShut:disabled { background: #4a4d52; box-shadow: 0 0 0 3px #4a4d52; } .shShut.wait { background: #ffc26b; }
+.shFilm { justify-self: end; width: 72px; min-height: 58px; padding: 2px; border: 0; border-radius: 10px; background: #33363a; color: #f2f1ed; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; } .shFilm .camBody { position: static; display: block; width: 46px; height: 34px; margin: 2px auto 0; }
+.shMenu { max-height: calc(100% - 58px); overflow: hidden auto; position: absolute; z-index: 4; right: 8px; top: 50px; width: min(320px, calc(100% - 16px)); padding: 6px; border-radius: 14px; background: #2a2c2f; box-shadow: 0 10px 28px rgba(0, 0, 0, .5); }
+.shRow { width: 100%; min-height: 54px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; cursor: pointer; } .shRow b, .shRow small { display: block; } .shRow small { color: #b9b8b3; font-size: 12px; }
+.shRow i { flex: none; width: 44px; height: 26px; padding: 3px; border-radius: 13px; background: #55595e; } .shRow i::before { content: ""; display: block; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform 120ms; } .shRow[aria-checked=true] i { background: #d9822b; } .shRow[aria-checked=true] i::before { transform: translateX(18px); }
+.shWhite { position: fixed; inset: 0; z-index: 90; background: #fff; }
+.shSheet { position: absolute; z-index: 5; left: 0; right: 0; bottom: 0; height: min(58%, 460px); display: flex; flex-direction: column; border-radius: 18px 18px 0 0; background: #232528; box-shadow: 0 -10px 28px rgba(0, 0, 0, .5); animation: shup 180ms var(--ease); }
+@keyframes shup { from { transform: translateY(40px); opacity: 0; } }
+.shSheetTop { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 2px 16px; font-size: 16px; }
+.shSheetBody { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 14px 16px; overscroll-behavior: contain; } .shSheetBody h3 { margin: 12px 0 6px; font-size: 13px; color: #c9c8c3; }
+.shCards { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.shCard { display: flex; flex-direction: column; min-width: 0; padding: 4px 4px 7px; border: 2px solid transparent; border-radius: 12px; background: #33363a; text-align: left; cursor: pointer; } .shCard[aria-pressed=true] { border-color: #ffc26b; }
+.shCard .art { position: relative; display: block; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: #46494e; } .shCard canvas { width: 100%; height: 100%; display: block; } .shCard .camBody { position: absolute; left: 50%; top: 50%; width: 72%; height: auto; transform: translate(-50%, -50%); } .shCard .art:has(canvas) .camBody { left: auto; top: auto; right: 3px; bottom: 3px; width: 40%; transform: none; }
+.shCard b, .shCard small { display: block; padding: 0 3px; } .shCard b { margin-top: 5px; font-size: 13px; } .shCard small { color: #b9b8b3; font-size: 12px; line-height: 1.3; }
+.shRoll { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; background: #131416; } .shRoll .shTop .btn, .shActs .btn { color: var(--text); } .shActs .btn.primary { color: var(--accent-text); }
+.shRollGrid { flex: 1; min-height: 0; overflow: hidden auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 10px; padding: 12px; }
+.shCell { position: relative; padding: 0; border: 0; border-radius: 6px; overflow: hidden; background: #2a2c2f; cursor: pointer; } .shCell img, .shCell i { display: grid; place-items: center; width: 100%; aspect-ratio: 3 / 4; object-fit: contain; color: #ddd; font-style: normal; font-size: 12px; }
+.shCell.on { outline: 3px solid #ffc26b; outline-offset: 1px; } .shCell .dot { position: absolute; right: 7px; bottom: 7px; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid #131416; background: #ff8a4c; }
+.shPhoto { flex: 1; min-height: 0; width: 100%; object-fit: contain; touch-action: pan-y; }
+.shInfo { margin: 0; padding: 8px 14px 0; color: #b9b8b3; min-height: 28px; } .shActs { flex: none; display: flex; gap: 8px; padding: 8px 12px 12px; } .shActs .btn { flex: 1; min-height: 46px; padding: 6px; } .shActs .primary { flex: 1.4; }
 
 @media (max-width: 1100px) {
   #app { grid-template-columns: 108px minmax(0, 1fr) 316px; }
@@ -428,11 +458,22 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
   #tabs { margin: 8px; }
 }
 
+/* Điện thoại cầm ngang: chụp cả màn, nút chụp bên phải */
+@media (max-height: 560px) and (orientation: landscape) {
+  .mode-shoot #right { display: none; }
+  .mode-shoot .lcd { position: fixed; z-index: 40; left: 50%; top: 54px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); height: auto; line-height: 1.35; padding: 7px 12px; white-space: normal; visibility: hidden; pointer-events: none; } .mode-shoot .lcd.show { visibility: visible; }
+  #shoot { grid-area: 1 / 1 / 4 / 4; display: none; grid-template-columns: minmax(0, 1fr) 108px; grid-template-rows: auto minmax(0, 1fr); }
+  .mode-shoot #shoot { display: grid; } .shClose { display: inline-flex; } .shCams { display: none; }
+  #shoot > .shTop { grid-area: 1 / 1; } .shView { grid-area: 2 / 1; }
+  .shKeys { grid-area: 1 / 2 / 3 / 2; display: flex; flex-direction: column-reverse; justify-content: space-around; padding: 8px; } .shRollBtn, .shFilm { justify-self: auto; }
+  .shSheet { left: auto; width: min(420px, 60%); height: 100%; border-radius: 18px 0 0 18px; }
+}
+
 /* ---------- Điện thoại và tablet dựng đứng: ảnh là chính, công cụ gọn ở dưới ---------- */
 @media (max-width: 599px), (max-width: 860px) and (orientation: portrait) {
   #app {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: calc(46px + env(safe-area-inset-top)) minmax(0, 1fr) auto auto;
+    grid-template-rows: calc(52px + env(safe-area-inset-top)) minmax(0, 1fr) auto auto;
     grid-template-areas: "deck bar" "stage stage" "left left" "right right";
   }
   #deck, #bar { padding-top: env(safe-area-inset-top); border: 0; }
@@ -440,7 +481,7 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
   .lens, #bodies { display: none; }
   h1 { font-size: 15px; margin-left: 4px; }
   #btnAdd2, #btnMore { display: grid; place-items: center; }
-  .counter { min-height: 34px; padding: 0 9px; cursor: pointer; }
+  .counter { min-height: 44px; padding: 0 9px; cursor: pointer; }
   .counter.many::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 1px 3px 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
   .film-open .counter.many::after { margin-bottom: -1px; transform: rotate(-135deg); }
   /* thông báo nổi trên ảnh, không chiếm hàng riêng */
@@ -448,7 +489,7 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
   .lcd.show { visibility: visible; }
 
   #bar { gap: 6px; padding-right: 8px; padding-left: 6px; }
-  .shutter { margin: 0; flex-direction: row; min-width: 0; min-height: 36px; padding: 0 14px; border-radius: 18px; background: var(--accent); color: var(--accent-text); }
+  .shutter { margin: 0; flex-direction: row; min-width: 0; min-height: 44px; padding: 0 14px; border-radius: 18px; background: var(--accent); color: var(--accent-text); }
   .shutter i { display: none; }
   .shutter:disabled { background: var(--groove); color: var(--muted); }
   #keys { position: absolute; z-index: 30; right: 8px; top: calc(100% + 4px); width: 230px; padding: 6px; display: none; background: var(--raised); border: 1px solid var(--seam); border-radius: 12px; box-shadow: 0 6px 16px rgba(0, 0, 0, .35); }
@@ -473,11 +514,28 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
   .thumb.sel .rm { opacity: 1; pointer-events: auto; }
 
   #right { border: 0; min-width: 0; }
-  #shoot { grid-area: 1 / 1 / 4 / 3; } #panel-shoot.on { display: none; }
+  /* Chụp chiếm cả màn, không còn dải công cụ bên dưới */
+  .mode-shoot #right { display: none; }
+  #shoot { grid-area: 1 / 1 / 5 / 3; } .shClose { display: inline-flex; }
   #shoot > .shTop, .shRoll > .shTop { padding-top: env(safe-area-inset-top); }
-  #tabs { order: 2; display: flex; margin: 0; padding: 3px 4px; gap: 0; border-radius: 0; overflow: auto hidden; scrollbar-width: none; }
-  .tab { flex: 1 0 62px; }
-  .panel { position: relative; flex: none; padding: 0; max-height: 42dvh; }
+  /* máy ngắn: nhường chỗ cho khung ngắm, chọn máy bằng nút bên phải */
+  @media (max-height: 719px) { .shCams { display: none; } }
+  @media (max-height: 600px) { .shKeys { padding: 4px 18px 6px; } .shShut { width: 66px; height: 66px; } #shoot > .shTop { min-height: 44px; } }
+  /* hai tầng: công cụ của nhóm (chỉ chữ), rồi nhóm */
+  #tabs { order: 2; display: flex; margin: 0; padding: 2px 8px; gap: 4px; border-radius: 0; background: none; }
+  .tab { display: none; flex: 1; min-height: 44px; font-size: 13px; } .tab svg { display: none; } .tab.used::after { left: auto; right: 10px; top: 8px; }
+  .tab.on { background: var(--groove); box-shadow: none; }
+  body[data-group=look] .tab[data-group=look], body[data-group=fx] .tab[data-group=fx], body[data-group=fix] .tab[data-group=fix] { display: flex; }
+  body[data-group=mix] #tabs { display: none; }
+  #groups { order: 3; flex: none; display: grid; grid-template-columns: repeat(5, 1fr); padding: 2px 4px; background: var(--groove); }
+  #groups button { position: relative; min-height: 50px; padding: 3px 0; border: 0; border-radius: 10px; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  #groups button[aria-pressed=true] { background: var(--raised); }
+  #groups .cap svg { width: 26px; height: 26px; padding: 4px; border-radius: 50%; background: var(--accent); color: var(--accent-text); }
+  #groups button.used::after { content: ""; position: absolute; top: 5px; left: calc(50% + 12px); width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  /* cao cố định để ảnh không nhảy cỡ khi đổi công cụ */
+  .panel { position: relative; flex: none; padding: 0; height: clamp(212px, 29dvh, 250px); }
+  #panel-camera { height: clamp(226px, 29dvh, 250px); } #panel-camera .filters, #panel-camera .camParts { flex: none; }
+  #panel-collage, #panel-makeup { height: clamp(190px, 38dvh, 330px); }
   .panelHead { position: absolute; right: 0; padding: 4px 10px; min-height: 42px; background: none; border: 0; }
   .panelHead h2 { display: none; }
   .panelHead .btn { min-height: 34px; padding: 2px 10px; box-shadow: none; }
@@ -494,7 +552,7 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
   .singles .page:nth-of-type(-n+11) .row input[type=number] { width: 54px; }
   .row { grid-template-columns: 92px minmax(0, 1fr) 54px; }
   .strip { position: sticky; bottom: 0; z-index: 2; background: var(--body); display: flex; gap: 4px; overflow: auto hidden; padding: 4px 8px 8px; scrollbar-width: none; }
-  .dial { flex: none; width: 66px; padding: 3px 0; border: 0; background: none; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; white-space: nowrap; cursor: pointer; color: var(--muted); }
+  .dial { flex: none; width: 66px; padding: 3px 0; border: 0; background: none; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; cursor: pointer; color: var(--muted); }
   .dial i { --p: 0deg; position: relative; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); background: radial-gradient(circle, var(--raised) 0 17.5px, transparent 18.5px), conic-gradient(var(--accent) var(--p), var(--groove) 0); }
   .dial[aria-pressed=true] { color: var(--text); font-weight: 700; }
   .dial[aria-pressed=true] i { box-shadow: 0 0 0 2px var(--body), 0 0 0 4px var(--text); }
@@ -511,7 +569,7 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
   #panel-camera .fgroup { gap: 8px; }
   .filters { position: relative; display: flex; gap: 8px; overflow: auto hidden; padding: 4px 10px 2px; scrollbar-width: none; }
   .fgroup { display: flex; gap: 8px; } .catTitle { display: none; }
-  .tile { flex: none; width: 66px; font-size: 11px; } .tile.cam { width: 92px; } .cam span { display: none; } .cam b { font-size: 12px; }
+  .tile { flex: none; width: 66px; font-size: 12px; } .tile.cam { width: 92px; } .cam span { display: none; } .cam b { font-size: 12px; }
   .frames { display: flex; overflow: auto hidden; margin: 0 -12px 4px; padding: 3px 12px; scrollbar-width: none; } .frames .tile { width: 78px; }
   .hairs { display: flex; overflow: auto hidden; scrollbar-width: none; padding: 3px; margin: 2px 0; } .hairs .tile { width: 58px; } .hairs .tile span { display: none; }
   .mineBox, .refBox { display: none; margin: 0; border: 0; }
@@ -549,10 +607,11 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
 @media (pointer: coarse) {
   select, textarea, input[type=number], input[type=text], input[type=date] { font-size: 16px; min-height: 40px; }
   .row { min-height: 42px; }
-  .btn { min-height: 42px; } .btn.small { min-height: 38px; }
-  .seg button { min-height: 38px; }
-  .btn.icon { width: 40px; min-height: 36px; }
-  .glass { min-width: 42px; height: 40px; }
+  #app { touch-action: manipulation; }
+  .btn, .btn.small, .seg button, .chip, .back { min-height: 44px; }
+  .btn.icon { width: 44px; min-height: 44px; }
+  .glass { min-width: 44px; height: 44px; }
+  .chip { border-radius: 22px; }
   #zoomIn, #zoomOut { display: none; } /* đã có chụm hai ngón */
   .panel summary { min-height: 48px; }
   input[type=range] { height: 42px; }

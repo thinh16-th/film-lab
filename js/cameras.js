@@ -17,6 +17,10 @@
       look: { preset: 'classicneg' }, tex: { grainAmt: 26, grainSize: 40, halAmt: 12, vignette: 8 }, frame: { frameStyle: 'film', framePad: 5 }, date: {} },
     { id: 'night', cat: 'film', name: 'Cine đêm', line: 'Đèn đường, quầng đỏ', body: { c: '#25303d', t: '#7f8c99', k: 'cine' },
       look: { preset: 'cinestill' }, tex: { grainAmt: 30, grainSize: 44, halAmt: 60, halThreshold: 62, halSpread: 60, soft: 10 }, frame: {}, date: {} },
+    { id: 'natura', cat: 'film', name: 'Đêm không đèn', line: 'Quán, phố tối, giữ ánh đèn thật', body: { c: '#8e9a8c', t: '#dfe3da', k: 'compact' },
+      look: { preset: 'natura' }, tex: { grainAmt: 34, grainSize: 34, grainRough: 60, halAmt: 14, soft: 6 }, frame: {}, date: {} },
+    { id: 'gold400', cat: 'film', name: 'Chiều vàng', line: 'Nắng xiên, da ấm, quầng đèn', body: { c: '#7a4a2a', t: '#d9b98c', k: 'slr' },
+      look: { preset: 'cine400d' }, tex: { grainAmt: 18, grainSize: 30, halAmt: 42, halThreshold: 70, halSpread: 52, soft: 5 }, frame: {}, date: {} },
     { id: 'street', cat: 'film', name: 'Đường phố', line: 'Đen trắng, tương phản', body: { c: '#1f2022', t: '#8d9093', k: 'range' },
       look: { preset: 'trix' }, tex: { grainAmt: 44, grainSize: 45, grainRough: 60, vignette: 14 }, frame: { frameStyle: 'white', framePad: 6 }, date: {} },
     { id: 'slidecam', cat: 'film', name: 'Slide', line: 'Phong cảnh, màu đậm', body: { c: '#4a4d52', t: '#d9d9d6', k: 'slr' },
@@ -31,6 +35,14 @@
       look: { preset: 'polaroid' }, tex: { grainAmt: 16, grainSize: 30, halAmt: 14, vignette: 18, soft: 22 }, frame: { frameStyle: 'classic', frameColor: '#fbf8f0' }, date: {} },
     { id: 'ccd', cat: 'digi', name: 'CCD', line: 'Y2K, hơi lạnh', body: { c: '#c9ccd2', t: '#9aa0a8', k: 'digi' },
       look: { preset: 'ccd' }, tex: { grainAmt: 14, grainSize: 14, grainRough: 80, halAmt: 18, halThreshold: 78, halSpread: 30, aberr: 14 }, frame: {}, date: { stampFmt: 'ymd' } },
+    { id: 'ccdwarm', cat: 'digi', name: 'CCD ấm', line: 'Da hồng, sáng trong', body: { c: '#d9c7b8', t: '#a98f7c', k: 'digi' },
+      look: { preset: 'ccdwarm' }, tex: { grainAmt: 12, grainSize: 13, grainRough: 80, halAmt: 14, halThreshold: 80, halSpread: 32, soft: 6, aberr: 16, flash: 18 }, frame: {}, date: { stampFmt: 'ymd' } },
+    { id: 'ccdnight', cat: 'digi', name: 'CCD đêm', line: 'Da trắng sứ, bóng xanh đen', body: { c: '#39455c', t: '#aab4c6', k: 'digi' },
+      look: { preset: 'ccdnight' }, tex: { grainAmt: 14, grainSize: 12, grainRough: 80, halAmt: 18, halThreshold: 80, halSpread: 34, flash: 55, aberr: 8 }, frame: {}, date: { stampFmt: 'ymd' } },
+    { id: 'keychain', cat: 'digi', name: 'Móc khóa', line: 'Ảnh bé, vỡ nhẹ, vui mắt', body: { c: '#f0c83c', t: '#d8432e', k: 'key' },
+      look: { preset: 'keychain' }, tex: { grainAmt: 18, grainSize: 20, grainRough: 90, lofi: 55, vignette: 12, flash: 14 }, frame: {}, date: {} },
+    { id: 'snap', cat: 'digi', name: 'Snap', line: 'Phố, màu rực, tương phản gắt', body: { c: '#26282b', t: '#3a3d41', k: 'compact' },
+      look: { preset: 'positive' }, tex: { grainAmt: 14, grainSize: 18, grainRough: 75, vignette: 24 }, frame: {}, date: {} },
     { id: 'flash', cat: 'digi', name: 'Flash Y2K', line: 'Chủ thể sáng, nền tối', body: { c: '#e7a9c4', t: '#cfd2d8', k: 'digi' },
       look: { preset: 'y2kflash' }, tex: { grainAmt: 16, grainSize: 12, grainRough: 80, halAmt: 22, halThreshold: 80, halSpread: 40, flash: 70, aberr: 10 }, frame: {}, date: { stampFmt: 'time', stampColor: 'white' } },
     { id: 'toy', cat: 'digi', name: 'Đồ chơi', line: 'Lóa sáng, tối góc, bất ngờ', body: { c: '#2d6f8f', t: '#e2683c', k: 'toy' },
@@ -70,6 +82,19 @@
     r.cam = cam.id;
   };
 
+  /** Gợi ý máy theo cảnh. s: kết quả FL.analyze của khung ngắm; front: đang dùng camera trước. Trả về {why, ids}. */
+  FL.suggestCams = function (s, front) {
+    if (s.meanL < 0.16) return { why: 'cảnh rất tối', ids: front ? ['ccdnight', 'flash', 'natura'] : ['natura', 'night', 'ccdnight', 'flash'] };
+    if (s.meanL < 0.3) return { why: 'cảnh thiếu sáng', ids: front ? ['ccdnight', 'natura', 'ccdwarm'] : ['night', 'natura', 'single', 'ccdnight'] };
+    if (front) return { why: 'chụp chân dung', ids: ['ccdwarm', 'ccd', 'mini', 'pro'] };
+    if (s.blue > 0.22) return { why: 'nhiều trời xanh', ids: ['slidecam', 'compact', 'snap', 'ccd'] };
+    if (s.green > 0.22) return { why: 'nhiều cây xanh', ids: ['pro', 'strip', 'compact', 'peel'] };
+    if (s.skin > 0.18) return { why: 'có nhiều màu da', ids: ['pro', 'ccdwarm', 'mini', 'gold400'] };
+    if (s.warm > 0.1) return { why: 'ánh sáng ấm', ids: ['gold400', 'compact', 'square', 'peel'] };
+    if (s.meanSat < 0.12) return { why: 'cảnh ít màu', ids: ['street', 'snap', 'strip', 'peel'] };
+    return { why: 'cảnh sáng', ids: ['compact', 'ccd', 'strip', 'snap'] };
+  };
+
   /** Hình thân máy, viewBox 0 0 96 72. */
   FL.cameraSvg = function (cam) {
     const { c, t, k } = cam.body, ink = '#17181a';
@@ -87,6 +112,7 @@
       instant: () => box(12, 8, 72, 56, 13, c) + box(24, 55, 48, 5, 2, ink) + flash(60, 13, 16, 10) + eye(20, 14) + `<circle cx="47" cy="35" r="19" fill="${t}"/>` + lens(47, 35, 13),
       fold: () => `<path d="M20 12h56l8 30H12z" fill="${c}"/>` + box(8, 40, 80, 24, 4, c) + box(8, 40, 80, 4, 0, t) + box(20, 54, 56, 4, 2, ink) + eye(62, 18) + flash(22, 17, 16, 10) + lens(48, 28, 10),
       digi: () => box(8, 18, 80, 44, 9, c) + box(8, 18, 80, 9, 6, t) + box(18, 13, 14, 5, 2, t) + flash(24, 23, 13, 7) + `<circle cx="58" cy="41" r="17" fill="${t}"/>` + lens(58, 41, 13),
+      key: () => `<circle cx="14" cy="18" r="8" fill="none" stroke="${ink}" stroke-width="3"/>` + box(16, 20, 68, 42, 7, c) + box(16, 50, 68, 12, 5, t) + flash(24, 25, 12, 7) + eye(68, 25) + lens(52, 40, 11),
       toy: () => box(12, 16, 72, 46, 8, c) + box(34, 8, 28, 10, 3, t) + eye(43, 10) + box(16, 21, 11, 11, 5, t) + `<circle cx="48" cy="41" r="18" fill="${t}"/>` + lens(48, 41, 12),
     };
     return `<svg class="camBody" viewBox="0 0 96 72" aria-hidden="true">${art[k]()}</svg>`;

@@ -14,8 +14,12 @@
   const hexToRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
 
   class Engine {
-    constructor(canvas) {
-      const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, premultipliedAlpha: false, antialias: false });
+    /** opts.live: dùng cho khung ngắm, không ai đọc lại canvas nên không cần giữ hình; quầng sáng tính ở cỡ nhỏ hơn. */
+    constructor(canvas, opts) {
+      const live = !!(opts && opts.live);
+      this.glowSize = live ? 224 : GLOW_SIZE;
+      this.srcRect = [0, 0, 1, 1];
+      const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: !live, premultipliedAlpha: false, antialias: false });
       if (!gl) throw new Error('Trình duyệt không hỗ trợ WebGL2.');
       this.canvas = canvas;
       this.gl = gl;
@@ -113,6 +117,18 @@
       const w = source.width, h = source.height;
       if (w > this.maxSize || h > this.maxSize) throw new Error(`Ảnh ${w}x${h} vượt giới hạn ${this.maxSize}px của GPU.`);
       this._upload(this.src, source);
+      this.srcRect = [0, 0, 1, 1];
+      this._size(w, h);
+    }
+
+    /** Nạp thẳng một hình của video, không qua canvas 2D. rect: phần lấy (0..1); mirror: lật gương; w, h: cỡ vẽ ra. */
+    setVideo(video, rect, mirror, w, h) {
+      this._upload(this.src, video);
+      this.srcRect = mirror ? [rect.x + rect.w, rect.y, -rect.w, rect.h] : [rect.x, rect.y, rect.w, rect.h];
+      this._size(w, h);
+    }
+
+    _size(w, h) {
       this.width = w;
       this.height = h;
       this._resize(this.fbA, w, h);
@@ -120,7 +136,7 @@
         const k = Math.min(1, limit / Math.max(w, h));
         return [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
       };
-      const [gw, gh] = sized(GLOW_SIZE);
+      const [gw, gh] = sized(this.glowSize);
       this._resize(this.fbB, gw, gh);
       this._resize(this.fbC, gw, gh);
       this._resize(this.fbG, gw, gh);
@@ -190,6 +206,7 @@
     /** Làm mờ Gauss nhiều vòng: srcTex -> tmp -> dst, kết quả nằm ở dst. dst được phép chính là nơi chứa srcTex. */
     _blurChain(srcTex, tmp, dst, step, iters) {
       let input = srcTex;
+      step *= Math.max(tmp.w, tmp.h) <= this.glowSize ? this.glowSize / GLOW_SIZE : 1; // bộ vẽ khung ngắm dùng ảnh quầng nhỏ hơn: giữ độ lan như bản lưu
       for (let i = 0; i < iters; i++) {
         const m = step * Math.pow(2, i);
         this._use(this.prog.blur, tmp);
@@ -222,6 +239,7 @@
       // 1. Màu
       this._use(P.color, this.fbA);
       this._tex('uSrc', 0, this.src);
+      this._v('uSrcRect', this.srcRect);
       this._f('uStrength', original ? 0 : 1);
       this._f('uExposure', r.exposure / 100);
       this._f('uContrast', r.contrast / 100);
@@ -339,6 +357,7 @@
       this._f('uTexAmt', r.texAmt / 100);
       this._f('uTexScale', r.texScale / 100);
       this._f('uDust', r.dust / 100);
+      this._f('uLofi', original ? 0 : r.lofi / 100);
       this._tex('uSoftTex', 4, this.fbG.tex);
       this._tex('uStamp', 5, this.stamp);
       this._f('uSoft', soft);

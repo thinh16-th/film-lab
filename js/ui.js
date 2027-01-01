@@ -407,15 +407,16 @@
 
   /* ---------- Nạp ảnh ---------- */
   /** Đọc một file ảnh thành mục trong danh sách. */
-  async function makeImage(f) {
+  /** light: chỉ để vẽ ra một lần (tab Chụp): giữ ảnh đã giải mã ở img.bmp, bỏ ảnh nhỏ và lịch sử. */
+  async function makeImage(f, light) {
     const bmp = await toBitmap(f, { imageOrientation: 'from-image' });
-    const side = Math.min(bmp.width, bmp.height), tc = makeCanvas(168, 168), tx = tc.getContext('2d');
+    const side = Math.min(bmp.width, bmp.height), tc = makeCanvas(light ? 1 : 168, light ? 1 : 168), tx = tc.getContext('2d');
     tx.imageSmoothingQuality = 'high';
-    tx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 168, 168);
+    if (!light) tx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 168, 168);
     const exif = f.type === 'image/jpeg' ? FL.readExif(await f.slice(0, 262144).arrayBuffer()) : {};
     const shot = exif.date ? new Date(exif.date.replace(' ', 'T')) : new Date(f.lastModified);
     const img = {
-      thumb: tc.toDataURL('image/jpeg', 0.85),
+      thumb: light ? '' : tc.toDataURL('image/jpeg', 0.85),
       file: f, name: f.name, url: URL.createObjectURL(f),
       recipe: FL.normalizeRecipe(null), w: bmp.width, h: bmp.height,
       geo: G.defaults(), strokes: [], eraseVer: 0,
@@ -427,6 +428,7 @@
       lens: LENS(),
       exif, shot,                // thông tin chụp, chỉ đọc máy, thông số và giờ
     };
+    if (light) { img.bmp = bmp; return img; }
     img.hist = freshHist(img);
     bmp.close();
     return img;
@@ -553,6 +555,7 @@
     for (const f of marks) f();
     const img = curImg();
     for (const b of document.querySelectorAll('.tab')) b.classList.toggle('used', !!img && !!TAB_PARTS[b.dataset.tab] && TAB_PARTS[b.dataset.tab].used(img));
+    for (const g of document.querySelectorAll('#groups button')) g.classList.toggle('used', !!document.querySelector(`.tab.used[data-group="${g.dataset.group}"]`));
   }
   function markThumbs() {
     idleStatus();
@@ -668,7 +671,7 @@
     frame: { used: (i) => FL.keysChanged(i.recipe, FL.FRAME_KEYS), clear: (i) => FL.resetKeys(i.recipe, FL.FRAME_KEYS) },
     layout: { used: (i) => !G.isIdentity(i.geo), clear: (i) => { exitCrop(false); i.geo = G.defaults(); } },
   };
-  const TEXTURE_ON = (r) => r.texType !== 'none' || ['grainAmt', 'halAmt', 'vignette', 'dust', 'soft', 'aberr', 'flash', 'leak'].some((k) => r[k] > 0);
+  const TEXTURE_ON = (r) => r.texType !== 'none' || ['grainAmt', 'halAmt', 'vignette', 'dust', 'soft', 'aberr', 'flash', 'leak', 'lofi'].some((k) => r[k] > 0);
 
   function panelHead(panel, tab, title, clearText) {
     const b = button(clearText, () => {
@@ -809,7 +812,7 @@
   }
   function buildCameraTab() {
     const panel = $('panel-camera'), cards = [];
-    panelHead(panel, 'camera', 'Máy ảnh', 'Bỏ máy');
+    panelHead(panel, 'camera', 'Máy film', 'Bỏ máy');
     const pick = (cam) => {
       const q = recipe();
       if (!q || (!cam && q.cam === 'none')) return; // chưa dùng máy nào: không xoá những gì user tự chọn
@@ -1146,6 +1149,7 @@
       recipePage('Bụi xước', ['dust'], [param('dust', 'Lượng bụi'), el('div', { class: 'btnRow' }, [shuffleBtn()])], 'dust'),
       recipePage('Lọt sáng', ['leak'], [param('leak', 'Độ mạnh'), el('div', { class: 'btnRow' }, [shuffleBtn()])], 'leak'),
       recipePage('Ống kính', ['soft', 'aberr'], [param('soft', 'Mềm nét'), param('aberr', 'Lệch màu mép')], 'soft'),
+      recipePage('Ảnh nén', ['lofi'], [param('lofi', 'Độ vỡ'), hint('Giống máy ảnh số tí hon: ít nét, viền gắt, màu bệt theo ô.')], 'lofi'),
       recipePage('Đèn flash', ['flash'], [param('flash', 'Độ gắt'), hint('Giữa ảnh sáng lên, xung quanh tối đi như đèn gắn trên máy.')], 'flash'),
     ], { text: 'Dùng hạt và quầng hợp filter đang chọn', short: 'Theo filter', ready: () => !!recipe() && recipe().preset !== 'none', run: () => {
       const p = FL.presetById(recipe().preset);
@@ -2131,6 +2135,9 @@
 
   /* ---------- Tab ---------- */
   const TAB_MODES = { brush: ['blur', 'erase'], makeup: ['paint', 'hair', 'warp'] };
+  /* Điện thoại: thanh dưới có nhóm, mỗi nhóm nhớ công cụ dùng gần nhất. */
+  const lastOf = { look: 'filter', fx: 'texture', fix: 'layout', mix: 'collage' };
+  let lastEdit = 'filter';
   function setTab(t) {
     if (state.busy) return;
     if (state.tool === 'crop') exitCrop(false);
@@ -2144,6 +2151,10 @@
       b.classList.toggle('on', on);
       b.setAttribute('aria-selected', on ? 'true' : 'false');
     }
+    const home = document.querySelector('.tab.on').dataset.group;
+    document.body.dataset.group = home || '';
+    if (home) { lastOf[home] = t; lastEdit = t; }
+    for (const b of document.querySelectorAll('#groups button')) b.setAttribute('aria-pressed', String(b.dataset.group === home));
     for (const p of document.querySelectorAll('.panel')) p.classList.toggle('on', p.id === 'panel-' + t);
     document.body.classList.toggle('mode-collage', t === 'collage');
     document.body.classList.toggle('mode-shoot', t === 'shoot');
@@ -2186,10 +2197,13 @@
   const exportQuality = () => clamp(parseInt($('quality').value, 10) || 92, 50, 100) / 100;
 
   /** Render một ảnh ở kích thước gốc. Trả về {blob, shrunk}. */
-  async function renderFull(img, ext, quality) {
+  /** how.bmp: ảnh đã giải mã sẵn; how.peek(canvas): xem kết quả trước khi nén. */
+  async function renderFull(img, ext, quality, how) {
     const styled = img.recipe.frameStyle !== 'none';
     if (styled) await loadFrameFonts(img.recipe.frameStyle); // tải trước: từ lúc đọc xong ảnh phải vẽ một mạch, vì tab Chụp dùng chung bộ vẽ
-    const bmp = await decode(img, engine.maxSize);
+    const ready = how && how.bmp;
+    const bmp = ready && Math.max(ready.width, ready.height) <= engine.maxSize ? ready : await decode(img, engine.maxSize);
+    if (ready && ready !== bmp) ready.close();
     try {
       const st = buildStage(img, bmp, {});
       engine.setImage(st.content);
@@ -2199,8 +2213,14 @@
       if (styled) {
         const c = makeCanvas(1, 1);
         drawFrame(c, img, engine.maxSize);
+        if (how && how.peek) how.peek(c);
         blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Không tạo được file ảnh.'))), MIME[ext], quality));
-      } else blob = await engine.toBlob(MIME[ext], quality);
+      } else {
+        if (how && how.peek) how.peek(engine.canvas);
+        const wait = engine.toBlob(MIME[ext], quality); // canvas đã được chép: trả ngay bộ vẽ cho ảnh đang chỉnh
+        if (state.tab !== 'shoot') rebuild();
+        blob = await wait;
+      }
       return { blob, shrunk: bmp.width < img.w };
     } finally {
       bmp.close();
@@ -2336,6 +2356,7 @@
     if (!makeCanvas(1, 1).toDataURL('image/webp').startsWith('data:image/webp')) $('fmt').querySelector('[value=webp]').remove(); // Safari không ghi được WebP
     $('fileInput').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
     for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', () => setTab(b.dataset.tab));
+    for (const b of document.querySelectorAll('#groups button')) b.addEventListener('click', () => setTab(b.dataset.group === 'shoot' ? 'shoot' : lastOf[b.dataset.group]));
 
     let depth = 0;
     const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
@@ -2447,6 +2468,10 @@
       ui: { sliderRow, selectRow, colorRow, checkRow, button, section, seg, pair, hint, controls },
     });
     shoot = FL.initShoot({ $, el, state, status, makeCanvas, makeImage, freshHist, renderFull, rebuild, download,
+      close: () => setTab(lastEdit),
+      paintLook: (src, r) => { // vẽ thử một công thức lên ảnh nhỏ bằng bộ vẽ ảnh mẫu
+        try { if (!thumbEngine) thumbEngine = new FL.Engine(makeCanvas(1, 1)); thumbEngine.setImage(src); thumbEngine.setMask(null); thumbEngine.render(r, { noFrame: true }); return thumbEngine.canvas; } catch (e) { return null; }
+      },
       openImage: async (img) => { state.images.push(img); renderThumbs(); setTab('camera'); await select(state.images.length - 1); } });
     if (TOUCH) engine.maxSize = Math.min(engine.maxSize, 4096); // iPhone giới hạn canvas ~16,7 triệu điểm ảnh
     setBody(document.documentElement.dataset.body);

@@ -31,7 +31,7 @@
     texType: 'none', texAmt: 50, texScale: 50, texBlend: 'overlay',
     halAmt: 0, halThreshold: 70, halSpread: 50,
     vignette: 0, dust: 0,
-    soft: 0, aberr: 0, flash: 0, leak: 0, seed: 0, // ống kính, đèn, lọt sáng; seed: vị trí hạt, bụi, vệt sáng
+    soft: 0, aberr: 0, flash: 0, leak: 0, lofi: 0, seed: 0, // ống kính, đèn, lọt sáng; seed: vị trí hạt, bụi, vệt sáng
     blurType: 'none', blurAmt: 40, blurAngle: 20, blurTrail: 40, blurKeep: 0, blurX: 50, blurY: 45, // nét mờ khi chụp
     lightType: 'none', lightAmt: 60, lightWarm: 0, lightHue: 330, lightHue2: 205, lightSat: 60, lightSize: 50, lightSoft: 80, lightDark: 0, // đánh đèn
     lightX: 30, lightY: 30, lightX2: 80, lightY2: 40, // vị trí đèn theo % ảnh, gốc trên trái; đèn 2 chỉ dùng cho kiểu hai đèn
@@ -50,7 +50,7 @@
     grainAmt: U, grainSize: U, grainRough: U,
     texAmt: U, texScale: U,
     halAmt: U, halThreshold: U, halSpread: U,
-    vignette: U, dust: U, soft: U, aberr: U, flash: U, leak: U, seed: [0, 999],
+    vignette: U, dust: U, soft: U, aberr: U, flash: U, leak: U, lofi: U, seed: [0, 999],
     blurAmt: U, blurAngle: [0, 360], blurTrail: U, blurKeep: U, blurX: U, blurY: U,
     lightAmt: U, lightWarm: S, lightHue: H, lightHue2: H, lightSat: U, lightSize: U, lightSoft: U, lightDark: U, lightX: U, lightY: U, lightX2: U, lightY2: U,
     framePad: [0, 30], frameShift: S,
@@ -83,7 +83,7 @@
     adjust: ['exposure', 'contrast', 'highlights', 'shadows', 'fade', 'temp', 'tint', 'saturation', 'vibrance', 'density', 'burn', 'hsl',
       'splitShadowHue', 'splitShadowAmt', 'splitHighHue', 'splitHighAmt'],
     texture: ['grainAmt', 'grainSize', 'grainRough', 'texType', 'texAmt', 'texScale', 'texBlend',
-      'halAmt', 'halThreshold', 'halSpread', 'vignette', 'dust', 'soft', 'aberr', 'flash', 'leak', 'seed'],
+      'halAmt', 'halThreshold', 'halSpread', 'vignette', 'dust', 'soft', 'aberr', 'flash', 'leak', 'lofi', 'seed'],
     blur: ['blurType', 'blurAmt', 'blurAngle', 'blurTrail', 'blurKeep', 'blurX', 'blurY'],
     light: ['lightType', 'lightAmt', 'lightWarm', 'lightHue', 'lightHue2', 'lightSat', 'lightSize', 'lightSoft', 'lightDark', 'lightX', 'lightY', 'lightX2', 'lightY2'],
     camera: ['cam'],
@@ -215,11 +215,11 @@
 
   /* also: filter ở nhóm khác nhưng cũng hợp tình huống này. */
   FL.PRESET_CATS = [
-    { id: 'skin', name: 'Nịnh da', also: ['portra', 'portra160', 'korea', 'reala', 'instant'] },
+    { id: 'skin', name: 'Nịnh da', also: ['portra', 'portra160', 'korea', 'reala', 'instant', 'ccdwarm', 'cine400d'] },
     { id: 'out', name: 'Ngoài trời', also: ['gold', 'ektar', 'fuji400h', 'velvia', 'kodachrome'] },
     { id: 'food', name: 'Đồ ăn', also: ['ultramax', 'nostalgic'] },
     { id: 'burn', name: 'Cháy sáng', also: ['japan'] },
-    { id: 'dark', name: 'Thiếu sáng', also: ['cinestill', 'portra800', 'vision500t', 'y2kflash', 'delta3200'] },
+    { id: 'dark', name: 'Thiếu sáng', also: ['cinestill', 'portra800', 'vision500t', 'y2kflash', 'ccdnight', 'delta3200'] },
     { id: 'retro', name: 'Retro', also: ['vintage', 'hongkong', 'kodachrome', 'polaroid', 'colorplus'] },
     { id: 'neg', name: 'Film âm bản màu' },
     { id: 'slide', name: 'Film dương bản' },
@@ -745,13 +745,88 @@
       hsl: { yellow: [10, -6, 0], red: [4, 4, -2], orange: [2, 0, 2], blue: [-18, -14, -4] },
       splitShadowHue: 150, splitShadowAmt: 18, splitHighHue: 56, splitHighAmt: 16,
       grainAmt: 30, grainSize: 44, halAmt: 10, vignette: 18 } },
+
+    /* ----- Đợt 13 (01/2027): film và digicam được nhắc nhiều năm 2026. Thông số ước lượng theo mô tả của người dùng film. ----- */
+    { id: 'pacific', cat: 'out', name: 'Pacific Blues', recipe: { // biển nắng: lam sâu, sáng ấm
+      exposure: 8, contrast: 14, highlights: -18, shadows: -8, temp: 5, saturation: 6, vibrance: 6,
+      hsl: { blue: [-10, 18, -10], aqua: [-6, 14, -2], green: [14, -12, -6], orange: [-2, 2, 4] },
+      splitShadowHue: 205, splitShadowAmt: 14, splitHighHue: 45, splitHighAmt: 8,
+      grainAmt: 32, grainSize: 50, soft: 8 } },
+    { id: 'arizona', cat: 'out', name: 'Arizona', recipe: { // sa mạc pastel: vàng cam, trời ngọc nhạt
+      exposure: 10, contrast: 0, highlights: -24, shadows: 12, fade: 4, temp: 24, saturation: 4, vibrance: 6,
+      hsl: { yellow: [-8, 8, 4], green: [-20, -16, 0], blue: [-30, -8, 12], aqua: [-10, 4, 6], orange: [0, 6, 6] },
+      splitShadowHue: 185, splitShadowAmt: 14, splitHighHue: 40, splitHighAmt: 14,
+      grainAmt: 8, grainSize: 24 } },
+    { id: 'cine400d', cat: 'cine', name: 'CineStill 400D', recipe: {
+      exposure: 5, contrast: 2, highlights: -16, shadows: 10, fade: 7, temp: 9, tint: 2, vibrance: 8,
+      hsl: { orange: [-4, 8, 6], green: [8, -14, 0], blue: [-8, -6, 0], red: [2, 6, 0] },
+      splitShadowHue: 175, splitShadowAmt: 10, splitHighHue: 32, splitHighAmt: 12,
+      grainAmt: 18, grainSize: 30, halAmt: 42, halThreshold: 70, halSpread: 52 } },
+    { id: 'natura', cat: 'dark', name: 'Natura 1600', recipe: { // đêm không đèn flash: tối ngả lục nhẹ, da tự nhiên
+      exposure: 10, contrast: 6, highlights: -10, shadows: 12, fade: 8, temp: -4, tint: -4, saturation: 2, vibrance: 4,
+      hsl: { green: [12, 6, 0], aqua: [-4, 10, 4], blue: [-6, 4, 0], orange: [-3, 2, 6] },
+      splitShadowHue: 160, splitShadowAmt: 14, splitHighHue: 48, splitHighAmt: 5,
+      grainAmt: 34, grainSize: 34, grainRough: 60, halAmt: 14 } },
+    { id: 'lomo800', cat: 'dark', name: 'Lomo 800', recipe: {
+      exposure: 4, contrast: 12, highlights: -10, shadows: 4, fade: 7, temp: 12, tint: 7, saturation: 6, vibrance: 6,
+      hsl: { red: [0, 10, 0], green: [6, -6, -4], blue: [-6, 4, -6], orange: [-2, 4, 2] },
+      splitShadowHue: 315, splitShadowAmt: 10, splitHighHue: 44, splitHighAmt: 12,
+      grainAmt: 36, grainSize: 44, halAmt: 14 } },
+    { id: 'color92', cat: 'retro', name: "Color '92", recipe: { // da ngả đỏ, vùng tối lệch màu
+      exposure: 5, contrast: 10, highlights: -8, shadows: 6, fade: 12, temp: 16, tint: 6, saturation: 6, vibrance: 4,
+      hsl: { red: [4, 14, 0], yellow: [-4, 12, 4], green: [-12, -6, -4], blue: [8, -14, 0] },
+      splitShadowHue: 345, splitShadowAmt: 14, splitHighHue: 50, splitHighAmt: 16,
+      grainAmt: 40, grainSize: 46, soft: 10, halAmt: 16 } },
+    { id: 'phoenix2', cat: 'neg', name: 'Phoenix II', recipe: {
+      exposure: 2, contrast: 14, highlights: -8, shadows: -4, temp: 6, tint: -5, saturation: 8, vibrance: 4,
+      hsl: { red: [-2, 10, -2], green: [12, 10, -6], blue: [-12, 10, -6], yellow: [-4, 8, 0] },
+      splitShadowHue: 170, splitShadowAmt: 10, splitHighHue: 48, splitHighAmt: 12,
+      grainAmt: 36, grainSize: 44, halAmt: 34, halThreshold: 70, halSpread: 50 } },
+    { id: 'aero', cat: 'neg', name: 'Aerocolor 100', recipe: { // film không ảnh: đỏ gắt, sạch, không quầng
+      contrast: 20, highlights: -8, shadows: -8, temp: 6, tint: 2, saturation: 6, vibrance: 4,
+      hsl: { red: [-4, 20, -4], orange: [-4, 6, 0], green: [10, -6, -8], blue: [-6, 6, -6] },
+      splitHighHue: 34, splitHighAmt: 8, grainAmt: 10, grainSize: 20 } },
+    { id: 'metropolis', cat: 'style', name: 'Metropolis', recipe: { // phố xám, màu tắt, tương phản mạnh
+      contrast: 26, highlights: -10, shadows: -12, fade: 8, tint: -4, saturation: -38,
+      hsl: { yellow: [0, -30, 0], green: [10, -26, -12], blue: [-10, -20, -10], red: [0, -4, -4] },
+      splitShadowHue: 170, splitShadowAmt: 14, splitHighHue: 44, splitHighAmt: 14,
+      grainAmt: 30, grainSize: 44, grainRough: 65 } },
+    { id: 'turquoise', cat: 'style', name: 'Đảo màu ngọc',
+      mix: [0.3, -0.3, 1.0, 0.05, 0.6, 0.35, 0.5, 0.35, 0.15], // trời thành cam, da và cam thành lam, lá thành lục biển
+      recipe: { contrast: 14, highlights: -8, saturation: 8, density: 0, grainAmt: 28, grainSize: 40, halAmt: 8 } },
+    { id: 'redscale', cat: 'style', name: 'Redscale',
+      mix: [0.75, 0.25, 0, 0.1, 0.42, 0, 0, 0.08, 0.06], // film lắp ngược: từ nâu đỏ tới vàng cam
+      recipe: { exposure: 14, contrast: 14, shadows: -6, density: 0,
+      splitShadowHue: 8, splitShadowAmt: 16, splitHighHue: 44, splitHighAmt: 14,
+      grainAmt: 34, grainSize: 44, halAmt: 24 } },
+    { id: 'ortho', cat: 'bw', name: 'Ortho cổ', // film mù màu đỏ: môi, da sẫm; trời sáng
+      mix: [0.02, 0.48, 0.5, 0.02, 0.48, 0.5, 0.02, 0.48, 0.5],
+      recipe: { exposure: 6, contrast: 22, highlights: -6, saturation: -100, grainAmt: 14, grainSize: 26, vignette: 12 } },
+    { id: 'positive', cat: 'digi', name: 'Snap dương bản', recipe: { // compact đường phố: rực, gắt, tối góc
+      contrast: 26, highlights: -10, shadows: -14, temp: 2, saturation: 14, vibrance: 6, density: 16,
+      hsl: { red: [-2, 8, -4], blue: [-4, 12, -12], green: [6, -4, -8], orange: [-2, 2, 2] },
+      grainAmt: 14, grainSize: 18, grainRough: 75, vignette: 24 } },
+    { id: 'ccdnight', cat: 'digi', name: 'CCD đêm lạnh', recipe: { // da trắng sứ, bóng xanh đen
+      exposure: 4, contrast: 22, highlights: 6, shadows: -12, temp: -14, tint: 5, saturation: -4, vibrance: 4,
+      hsl: { orange: [4, -14, 14], red: [2, 4, 4], yellow: [0, -16, 6], blue: [4, 8, -8] },
+      splitShadowHue: 228, splitShadowAmt: 18, splitHighHue: 210, splitHighAmt: 5,
+      grainAmt: 12, grainSize: 12, grainRough: 80, halAmt: 18, halThreshold: 80, halSpread: 34, flash: 55 } },
+    { id: 'ccdwarm', cat: 'digi', name: 'CCD ấm', recipe: { // da ấm hồng, vùng sáng cháy sớm
+      exposure: 7, contrast: 14, highlights: 8, shadows: 2, temp: 9, tint: 5, saturation: 8, vibrance: 6,
+      hsl: { orange: [-4, 4, 8], red: [0, 8, 2], green: [8, -8, 0], blue: [-6, 8, 0] },
+      splitHighHue: 38, splitHighAmt: 6,
+      grainAmt: 10, grainSize: 13, grainRough: 80, halAmt: 14, halThreshold: 80, halSpread: 32, soft: 6 } },
+    { id: 'keychain', cat: 'digi', name: 'Digicam móc khóa', recipe: { // cảm biến bé xíu: ít nét, màu bệt
+      exposure: 4, contrast: 16, highlights: 12, shadows: -4, fade: 5, temp: 3, tint: -3, saturation: 8,
+      hsl: { blue: [-6, 8, 0], green: [6, 4, 0] },
+      grainAmt: 18, grainSize: 20, grainRough: 90, lofi: 55, vignette: 12 } },
   ];
 
   /* Màu film đậm lên thì sẫm lại, khác với tăng bão hòa của ảnh số. Mức nền theo nhóm, filter nào khai riêng thì giữ. */
   const DENSITY = { neg: 18, slide: 26, cine: 20, skin: 6, out: 20, food: 12, burn: 6, dark: 10, retro: 16 };
   for (const p of FL.PRESETS) if (p.recipe.density === undefined && DENSITY[p.cat]) p.recipe.density = DENSITY[p.cat];
-  /** Film đáng thử trước, xếp theo độ phổ biến của kiểu màu tương ứng (research 27/12/2026). */
-  FL.HOT = ['portra', 'gold', 'kodachrome', 'classicneg', 'burnport', 'superia', 'cinestill', 'r70s', 'y2kflash', 'classicchrome'];
+  /** Film đáng thử trước, xếp theo độ phổ biến của kiểu màu tương ứng (research 27/12/2026, bổ sung 01/01/2027). */
+  FL.HOT = ['portra', 'gold', 'kodachrome', 'arizona', 'pacific', 'classicneg', 'ccdnight', 'cine400d', 'burnport', 'superia', 'cinestill', 'r70s', 'y2kflash', 'classicchrome'];
 
   if (typeof module !== 'undefined' && module.exports) module.exports = FL;
 })(typeof window !== 'undefined' ? window : globalThis);
