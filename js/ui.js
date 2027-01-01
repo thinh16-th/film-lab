@@ -111,9 +111,9 @@
   function idleStatus() {
     if (statusBusy) return;
     const img = curImg(), s = $('status');
-    const p = img && FL.presetById(img.recipe.preset), cam = img && FL.cameraById(img.recipe.cam);
+    const p = img && FL.presetById(img.recipe.preset), cam = img && FL.cameraById(img.recipe.cam), lut = img && !p && FL.luts.get(img.recipe.lut);
     s.classList.remove('err');
-    s.textContent = !img ? 'Sẵn sàng' : cam && FL.camExact(img.recipe, cam) ? `Máy ${cam.name}` : p ? `${p.name}, ${img.recipe.strength}%` : isEdited(img) ? 'Công thức riêng' : 'Ảnh chưa chỉnh';
+    s.textContent = !img ? 'Sẵn sàng' : cam && FL.camExact(img.recipe, cam) ? `Máy ${cam.name}` : p ? `${p.name}, ${img.recipe.strength}%` : lut ? `LUT ${lut.name}, ${img.recipe.strength}%` : isEdited(img) ? 'Công thức riêng' : 'Ảnh chưa chỉnh';
   }
   function status(msg, isErr, sticky) {
     const s = $('status');
@@ -683,7 +683,7 @@
   /** Mỗi tab là một phần độc lập: used = có đang dùng không, clear = đưa riêng phần đó về gốc. */
   const TAB_PARTS = {
     camera: { used: (i) => i.recipe.cam !== 'none', clear: (i) => clearCamera(i.recipe) },
-    filter: { used: (i) => i.recipe.preset !== 'none', clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.filter) },
+    filter: { used: (i) => i.recipe.preset !== 'none' || !!i.recipe.lut, clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.filter) },
     adjust: { used: (i) => FL.keysChanged(i.recipe, FL.PARTS.adjust), clear: (i) => { FL.resetKeys(i.recipe, FL.PARTS.adjust); i.match = null; } },
     texture: { used: (i) => TEXTURE_ON(i.recipe), clear: (i) => FL.resetKeys(i.recipe, FL.PARTS.texture) },
     brush: { used: (i) => TAB_MODES.brush.some((t) => toolUsed(i, t)), clear: () => TAB_MODES.brush.forEach(clearTool) },
@@ -958,7 +958,7 @@
     } });
     controls.push({ sync: () => {
       const q = recipe();
-      for (const t of filterTiles) { t.btn.setAttribute('aria-pressed', q && q.preset === t.id ? 'true' : 'false'); t.btn.disabled = !q; }
+      for (const t of filterTiles) { t.btn.setAttribute('aria-pressed', q && q.preset === t.id && (t.id !== 'none' || !q.lut) ? 'true' : 'false'); t.btn.disabled = !q; }
       const on = !!q && favs.includes(q.preset);
       star.disabled = !q || q.preset === 'none';
       star.textContent = on ? '★' : '☆';
@@ -967,7 +967,7 @@
       star.setAttribute('aria-label', star.title);
     } });
     const strength = el('div', { class: 'strength' }, [sliderRow('Cường độ', FL.RANGES.strength, () => 100, (q) => q.strength, (q, v) => { q.strength = v; },
-      { target: () => (recipe() && recipe().preset !== 'none' ? recipe() : null) }), star]);
+      { target: () => (recipe() && (recipe().preset !== 'none' || recipe().lut) ? recipe() : null) }), star]);
     jobs.filter = { tiles: () => filterTiles, source: (src) => shrink(src, THUMB, THUMB, true), paint: (t) => {
       thumbEngine.render(FL.normalizeRecipe({ v: 2, preset: t.id }), {});
       t.canvas.getContext('2d').drawImage(thumbEngine.canvas, 0, 0);
@@ -1130,7 +1130,7 @@
     const r = recipe();
     if (!r) return;
     if (id === 'none') FL.resetKeys(r, FL.PARTS.filter);
-    else r.preset = id;
+    else { r.preset = id; r.lut = ''; }
     syncAll();
     onChange();
   }
@@ -1144,6 +1144,8 @@
     buildPages(panel, [
       one('exposure', 'Phơi sáng'), one('contrast', 'Tương phản'), one('highlights', 'Vùng sáng'), one('shadows', 'Vùng tối'), one('fade', 'Phai màu'),
       one('temp', 'Nhiệt độ'), one('tint', 'Tông màu'), one('saturation', 'Bão hòa'), one('vibrance', 'Độ rực'), one('density', 'Đậm film'), one('burn', 'Cháy sáng'),
+      one('whites', 'Trắng'), one('blacks', 'Đen'), one('clarity', 'Độ rõ nét'), one('sharp', 'Sắc nét'), one('dehaze', 'Khử mù'),
+      recipePage('Đường cong', ['curve'], [buildCurve()], null, { cls: 'curve', face: ' ' }),
       recipePage('Từng màu', ['hsl'], buildHsl(), null, { cls: 'hsl', face: ' ' }),
       recipePage('Tách tông', split, [param('splitShadowHue', 'Màu vùng tối', 'hue'), param('splitShadowAmt', 'Lượng vùng tối'),
         param('splitHighHue', 'Màu vùng sáng', 'hue'), param('splitHighAmt', 'Lượng vùng sáng')], null, { cls: 'split', face: ' ' }),
@@ -1183,6 +1185,77 @@
     } });
   }
 
+  /** Đường cong tông màu: chạm để thêm điểm, kéo để uốn. */
+  function buildCurve() {
+    const INK = { m: null, r: '#e2574c', g: '#4caf63', b: '#5b8def' }, NAME = { m: 'Chung', r: 'Đỏ', g: 'Lục', b: 'Lam' }, R = 10;
+    let ch = 'm', at = -1, drag = false;
+    const cv = el('canvas', { class: 'curveView', tabindex: '0', role: 'application', 'aria-label': 'Đường cong. Phím trái phải chọn điểm, lên xuống đổi độ sáng, Delete xoá điểm.' });
+    const points = () => { const r = recipe(), p = r ? r.curve[ch] : []; return p.length ? p : [[0, 0], [255, 255]]; };
+    const put = (p) => { const r = recipe(); if (!r) return; r.curve[ch] = FL.curvePoints(p); };
+    let work = null; // điểm đang kéo, giữ nguyên số thứ tự cả khi đường về thẳng
+    const draw = () => {
+      const w = cv.clientWidth, h = cv.clientHeight, k = window.devicePixelRatio || 1;
+      if (!w || !h) return;
+      if (cv.width !== Math.round(w * k) || cv.height !== Math.round(h * k)) { cv.width = Math.round(w * k); cv.height = Math.round(h * k); }
+      const c = cv.getContext('2d'), css = getComputedStyle(cv), X = (v) => R + v / 255 * (w - 2 * R), Y = (v) => h - R - v / 255 * (h - 2 * R), pts = work || points(), f = FL.curveFn(pts);
+      c.setTransform(k, 0, 0, k, 0, 0);
+      c.clearRect(0, 0, w, h);
+      c.lineWidth = 1; c.strokeStyle = css.getPropertyValue('--seam');
+      c.beginPath();
+      for (let i = 0; i <= 4; i++) { const v = i * 63.75; c.moveTo(X(v), Y(0)); c.lineTo(X(v), Y(255)); c.moveTo(X(0), Y(v)); c.lineTo(X(255), Y(v)); }
+      c.moveTo(X(0), Y(0)); c.lineTo(X(255), Y(255)); c.stroke();
+      c.lineWidth = 2; c.strokeStyle = c.fillStyle = INK[ch] || css.color;
+      c.beginPath();
+      for (let v = 0; v <= 255; v += 3) c.lineTo(X(v), Y(clamp(f(v), 0, 255)));
+      c.stroke();
+      pts.forEach(([x, y], i) => { c.beginPath(); c.arc(X(x), Y(y), i === at ? 7 : 4.5, 0, 7); c.fill(); });
+      del.disabled = !(at > 0 && at < pts.length - 1);
+    };
+    const from = (e) => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left - R) / (b.width - 2 * R) * 255, 255 - (e.clientY - b.top - R) / (b.height - 2 * R) * 255].map((v) => clamp(Math.round(v), 0, 255)); };
+    const moveTo = (x, y) => {
+      const lo = at ? work[at - 1][0] + 4 : 0, hi = at < work.length - 1 ? work[at + 1][0] - 4 : 255;
+      work[at] = [clamp(x, lo, Math.max(lo, hi)), y];
+      put(work); draw(); onChange();
+    };
+    cv.addEventListener('pointerdown', (e) => {
+      if (!recipe() || state.busy) return;
+      const [x, y] = from(e), b = cv.getBoundingClientRect(), reach = (p) => Math.hypot((p[0] - x) / 255 * b.width, (p[1] - y) / 255 * b.height);
+      work = points().map((p) => p.slice());
+      at = work.reduce((best, p, i) => (reach(p) < 24 && (best < 0 || reach(p) < reach(work[best])) ? i : best), -1);
+      if (at < 0) {
+        const near = work.some((p) => Math.abs(p[0] - x) < 5), last = work.length >= 16 && 'Đường cong tối đa 16 điểm.';
+        if (near || last) { work = null; if (last) status(last, true); return; }
+        work.push([x, y]); work.sort((p, q) => p[0] - q[0]); at = work.findIndex((p) => p[0] === x);
+        put(work); onChange();
+      }
+      drag = true; cv.setPointerCapture(e.pointerId); cv.focus({ preventScroll: true }); draw();
+    });
+    cv.addEventListener('pointermove', (e) => { if (drag) moveTo(...from(e)); });
+    const end = () => { if (!drag) return; drag = false; if (!recipe() || !recipe().curve[ch].length) at = -1; work = null; syncAll(); };
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+    const remove = () => { const p = points().slice(); if (!(at > 0 && at < p.length - 1)) return; p.splice(at, 1); at = -1; put(p); syncAll(); onChange(); };
+    cv.addEventListener('keydown', (e) => {
+      if (!recipe()) return;
+      const n = points().length, step = e.shiftKey ? 10 : 2;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { at = clamp(at + (e.key === 'ArrowLeft' ? -1 : 1), 0, n - 1); draw(); }
+      else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && at >= 0) { work = points().map((p) => p.slice()); moveTo(work[at][0], clamp(work[at][1] + (e.key === 'ArrowUp' ? step : -step), 0, 255)); work = null; syncAll(); }
+      else if (e.key === 'Delete' || e.key === 'Backspace') remove();
+      else return;
+      e.preventDefault(); e.stopPropagation();
+    });
+    const tabs = Object.keys(NAME).map((k) => el('button', { class: 'btn small', text: NAME[k], onclick: () => { ch = k; at = -1; syncAll(); } }));
+    const del = button('Xoá điểm', remove, 'small');
+    controls.push({ sync: () => {
+      const r = recipe();
+      if (at >= points().length) at = -1;
+      tabs.forEach((b, i) => { const k = Object.keys(NAME)[i]; b.setAttribute('aria-pressed', String(k === ch)); b.classList.toggle('changed', !!r && r.curve[k].length > 0); });
+      draw();
+    } });
+    new ResizeObserver(draw).observe(cv); // vừa mở mục này mới có kích thước
+    return el('div', { class: 'curveBox' }, [el('div', { class: 'btnRow' }, [...tabs, del]), cv]);
+  }
+
   function buildHsl() {
     const bands = el('div', { class: 'bands' });
     const btns = new Map();
@@ -1208,7 +1281,7 @@
     try {
       const raw = JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
       state.saved = (Array.isArray(raw) ? raw : []).filter((x) => x && typeof x.name === 'string')
-        .map((x) => ({ name: x.name, recipe: FL.normalizeRecipe(x.recipe) }));
+        .map(savedItem);
     } catch (e) { state.saved = []; }
   }
   function storeSaved() {
@@ -1216,7 +1289,55 @@
     catch (e) { status('Trình duyệt không cho lưu công thức. Hãy dùng "Xuất JSON" để giữ.', true); }
   }
 
-  let mineList = null;
+  /** only: các trường mà mục này thay đổi (preset Lightroom, LUT); không có thì Áp thay cả công thức. */
+  function savedItem(x) {
+    const only = Array.isArray(x.only) ? x.only.filter((k) => k in FL.DEFAULT_RECIPE) : [];
+    return { name: x.name.trim().slice(0, 40), recipe: FL.normalizeRecipe(x.recipe), ...(only.length ? { only } : {}) };
+  }
+  const lackLut = (r) => !!r.lut && r.preset === 'none' && !FL.luts.has(r.lut);
+  const keepItem = (item) => { const i = state.saved.findIndex((s) => s.name === item.name); if (i >= 0) state.saved[i] = item; else state.saved.push(item); };
+  /** Nhập JSON của Film Lab, preset Lightroom (XMP) hoặc LUT (.cube), nhiều file một lần. */
+  async function importLooks(files) {
+    const bad = [], notes = [];
+    let n = 0;
+    for (const f of files) {
+      try {
+        if (f.size > 4e7) throw new Error('file quá lớn');
+        const text = await f.text(), ext = (/\.([^.]+)$/.exec(f.name) || [])[1];
+        if (/^cube$/i.test(ext)) {
+          const c = FL.imports.parseCube(text, f.name), id = await FL.saved.fingerprint(f);
+          if (!id) throw new Error('trình duyệt không tạo được mã cho LUT');
+          try { await FL.imports.shelf.put({ id, ...c }); } catch (e) { notes.push(`${c.name}: không cất được, LUT chỉ dùng tới khi đóng trang.`); }
+          // trùng tên với công thức khác thì đánh số, không đè
+          const taken = (t) => state.saved.some((s) => s.name === t && s.recipe.lut !== id);
+          let name = c.name;
+          for (let i = 2; taken(name); i++) name = `${c.name.slice(0, 36)} ${i}`;
+          keepItem({ name, recipe: FL.normalizeRecipe({ v: 2, lut: id }), only: FL.PARTS.filter.slice() });
+          n++;
+        } else if (/^(xmp|xml)$/i.test(ext) || /^\s*<|crs:/.test(text.slice(0, 2000))) {
+          const x = FL.imports.parseXmp(text, f.name);
+          let name = x.name;
+          for (let i = 2; state.saved.some((s) => s.name === name && JSON.stringify(s.recipe) !== JSON.stringify(x.recipe)); i++) name = `${x.name.slice(0, 36)} ${i}`;
+          keepItem({ name, recipe: x.recipe, only: x.only });
+          if (x.missing.length) notes.push(`${name}: chưa có ${x.missing.join(', ')}.`);
+          n++;
+        } else {
+          let data;
+          try { data = JSON.parse(text); } catch (e) { throw new Error('không phải file JSON, XMP hoặc CUBE'); }
+          const list = (Array.isArray(data) ? data : data && data.recipe ? [data] : []).filter((x) => x && typeof x.name === 'string' && x.name.trim());
+          if (!list.length) throw new Error('không có công thức nào');
+          for (const x of list) { const item = savedItem(x); keepItem(item); if (lackLut(item.recipe)) notes.push(`${item.name}: cần nhập thêm file .cube của nó.`); n++; }
+        }
+      } catch (e) { bad.push(`${f.name} (${e.message})`); }
+    }
+    if (n) { storeSaved(); renderMine(); rebuild(); }
+    importNote.textContent = notes.join(' ');
+    importNote.style.display = notes.length ? '' : 'none';
+    if (bad.length) status(`${n ? `Đã nhập ${n}. ` : ''}Không nhập được ${bad.slice(0, 2).join('; ')}${bad.length > 2 ? '…' : ''}`, true);
+    else status(`Đã nhập ${n} công thức.${notes.length ? ' Có phần chưa hỗ trợ, xem dưới danh sách.' : ' Bấm Áp để dùng.'}`);
+  }
+
+  let mineList = null, importNote = null;
   function buildMine() {
     const name = el('input', { type: 'text', placeholder: 'Tên công thức', maxlength: '40', 'aria-label': 'Tên công thức' });
     const save = button('Lưu', () => {
@@ -1231,42 +1352,21 @@
       status(i >= 0 ? `Đã cập nhật "${n}".` : `Đã lưu "${n}".`);
     }, 'small');
     mineList = el('div');
-    const importInput = el('input', { type: 'file', accept: '.json,application/json', hidden: '' });
-    importInput.addEventListener('change', async () => {
-      const f = importInput.files[0];
-      importInput.value = '';
-      if (!f) return;
-      try {
-        const data = JSON.parse(await f.text());
-        const list = Array.isArray(data) ? data : (data && data.recipe ? [data] : null);
-        if (!list) throw new Error('sai định dạng');
-        let n = 0;
-        for (const x of list) {
-          if (!x || typeof x.name !== 'string' || !x.name.trim()) continue;
-          const item = { name: x.name.trim().slice(0, 40), recipe: FL.normalizeRecipe(x.recipe) };
-          const i = state.saved.findIndex((s) => s.name === item.name);
-          if (i >= 0) state.saved[i] = item; else state.saved.push(item);
-          n++;
-        }
-        if (!n) throw new Error('không có công thức nào');
-        storeSaved(); renderMine();
-        status(`Đã nhập ${n} công thức.`);
-      } catch (e) {
-        status(`Không nhập được ${f.name}: ${e.message}.`, true);
-      }
-    });
+    const importInput = el('input', { type: 'file', multiple: '', hidden: '', 'aria-label': 'File công thức, XMP hoặc CUBE' }); // không lọc đuôi: iPhone làm mờ đuôi lạ
+    importInput.addEventListener('change', () => { const files = Array.from(importInput.files); importInput.value = ''; if (files.length) importLooks(files); });
+    importNote = el('p', { class: 'hint lead', style: 'display:none' });
     const tools = el('div', { class: 'saveRow' }, [
       button('Xuất JSON', () => {
         if (!state.saved.length) return status('Chưa có công thức nào để xuất.', true);
         download(new Blob([JSON.stringify(state.saved, null, 2)], { type: 'application/json' }), 'filmlab_cong_thuc.json');
       }, 'small'),
-      button('Nhập JSON', () => importInput.click(), 'small'),
+      button('Nhập file', () => importInput.click(), 'small'),
       importInput,
     ]);
     renderMine();
     const box = section('Công thức của tôi', true, [
-      el('div', { class: 'saveRow' }, [name, save]), mineList, tools,
-      hint('Lưu toàn bộ: máy, filter, chỉnh, chất liệu, nét mờ, khung và dấu ngày; bấm Áp sẽ thay hết các phần này của ảnh. Công thức nằm trong trình duyệt này; Xuất JSON để giữ lâu dài hoặc chuyển máy.'),
+      el('div', { class: 'saveRow' }, [name, save]), mineList, importNote, tools,
+      hint('Nhập file nhận JSON của Film Lab, preset Lightroom (.xmp) và LUT (.cube). Preset và LUT chỉ thay phần màu, giữ khung và hiệu ứng khác; màu preset gần giống Lightroom, không khớp hẳn. Công thức tự lưu gồm toàn bộ: máy, filter, chỉnh, chất liệu, nét mờ, khung và dấu ngày; bấm Áp sẽ thay hết các phần này của ảnh. Công thức nằm trong trình duyệt này; Xuất JSON để giữ lâu dài hoặc chuyển máy (không kèm LUT, hãy giữ file .cube).'),
     ]);
     box.classList.add('mineBox');
     return box;
@@ -1281,12 +1381,14 @@
         button('Áp', () => {
           const img = curImg();
           if (!img) return;
-          img.recipe = clone(s.recipe);
+          if (s.only) for (const k of s.only) img.recipe[k] = clone(s.recipe[k]); else img.recipe = clone(s.recipe);
           img.match = null;
           syncAll(); onChange();
+          if (lackLut(img.recipe)) status(`"${s.name}" cần file .cube chưa có trên máy này. Hãy nhập lại file đó.`, true);
         }, 'small'),
         el('button', { class: 'btn small', text: 'Xoá', 'aria-label': `Xoá ${s.name}`, onclick: () => {
           state.saved.splice(i, 1); storeSaved(); renderMine();
+          if (s.recipe.lut && !state.saved.some((x) => x.recipe.lut === s.recipe.lut)) FL.imports.shelf.del(s.recipe.lut).catch(() => {});
         } }),
       ]));
     });
@@ -2530,6 +2632,7 @@
     if (TOUCH) engine.maxSize = Math.min(engine.maxSize, 4096); // iPhone giới hạn canvas ~16,7 triệu điểm ảnh
     setBody(document.documentElement.dataset.body);
     loadSaved();
+    FL.imports.shelf.load().then(() => { syncAll(); rebuild(); }, () => { if (state.saved.some((x) => x.recipe.lut)) status('Không đọc được LUT đã cất. Hãy nhập lại file .cube.', true); });
     loadFavs();
     setKind('lip');
     buildCameraTab();

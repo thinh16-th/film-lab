@@ -61,6 +61,9 @@ uniform vec3 uSplitS, uSplitH;
 uniform float uSplitSAmt, uSplitHAmt;
 // Đánh đèn: uLamp = (x, y theo vUv), màu đèn đã nhân độ đậm
 uniform int uLamps;
+uniform highp sampler2D uCurve; // bảng 256 mức: Trắng, Đen và đường cong
+uniform highp sampler3D uLut;
+uniform float uCurveOn, uLutAmt, uLutSize;
 uniform vec2 uLampPos[2], uLampAspect;
 uniform vec3 uLampRgb[2];
 uniform float uLampAmt, uLampSize, uLampSoft, uLampDark;
@@ -153,6 +156,12 @@ void main(){
   c = mix(c, pow(c, vec3(exp2(-uShadows * 0.8))), sm);
   c = clamp(c, 0.0, 1.0);
 
+  // Trắng, Đen, đường cong
+  if (uCurveOn > 0.5) {
+    vec3 at = (c * 255.0 + 0.5) / 256.0;
+    c = vec3(texture(uCurve, vec2(at.r, 0.5)).r, texture(uCurve, vec2(at.g, 0.5)).g, texture(uCurve, vec2(at.b, 0.5)).b);
+  }
+
   // HSL theo 8 dải màu
   if (uHslOn > 0.5) {
     vec3 hsl = rgb2hsl(c);
@@ -198,10 +207,40 @@ void main(){
     c = 1.0 - (1.0 - clamp(c, 0.0, 1.0)) * (1.0 - b * (uSat < -0.985 ? vec3(0.95) : vec3(0.98, 0.945, 0.86)));
   }
 
+  // LUT đã nhập: đứng ở vị trí của filter
+  if (uLutAmt > 0.0) {
+    vec3 x = clamp(c, 0.0, 1.0);
+    c = mix(x, texture(uLut, (x * (uLutSize - 1.0) + 0.5) / uLutSize).rgb, uLutAmt);
+  }
+
   // Phai màu: nâng điểm đen, hạ nhẹ điểm trắng
   c = c * (1.0 - 0.25 * uFade) + 0.20 * uFade;
 
   outColor = vec4(mix(o, clamp(c, 0.0, 1.0), uStrength), 1.0);
+}
+`;
+
+  /* Khử mù, rõ nét, sắc nét. uBase: bản mờ rộng của ảnh. Chỉ chạy khi có chỉnh. */
+  const detail = HEAD + `
+uniform sampler2D uTex, uBase;
+uniform vec2 uRes;
+uniform float uClarity, uDehaze, uSharp;
+void main(){
+  vec3 o = texture(uTex, vUv).rgb, c = o, b = texture(uBase, vUv).rgb;
+  float l = luma(o), wide = luma(b);
+  if (uDehaze > 0.0) { // trừ lớp sương ước lượng từ kênh tối nhất của vùng xung quanh
+    float h = 0.5 * uDehaze * min(b.r, min(b.g, b.b));
+    c = pow(max((c - h) / (1.0 - h), 0.0), vec3(1.0 - 0.18 * uDehaze));
+  } else if (uDehaze < 0.0) c = mix(c, vec3(0.82), -0.38 * uDehaze);
+  float mid = 1.0 - pow(abs(2.0 * l - 1.0), 3.0); // nhẹ tay ở hai đầu để không đen bệt, không quầng
+  c += 0.65 * uClarity * clamp(l - wide, -0.3, 0.3) * mid;
+  if (uSharp > 0.0) {
+    vec2 d = max(vec2(1.0), vec2(max(uRes.x, uRes.y) / 1500.0)) / uRes;
+    float n = 0.25 * (luma(texture(uTex, vUv + d).rgb) + luma(texture(uTex, vUv - d).rgb) + luma(texture(uTex, vUv + vec2(d.x, -d.y)).rgb) + luma(texture(uTex, vUv + vec2(-d.x, d.y)).rgb));
+    float e = l - n;
+    c += 1.5 * uSharp * clamp(e, -0.12, 0.12) * smoothstep(0.004, 0.02, abs(e)); // bỏ qua nhiễu li ti
+  }
+  outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
 `;
 
@@ -485,5 +524,5 @@ void main(){
 }
 `;
 
-  FL.SHADERS = { vert, color, motion, bright, blur, lens, final, compose };
+  FL.SHADERS = { vert, color, detail, motion, bright, blur, lens, final, compose };
 })(typeof window !== 'undefined' ? window : globalThis);

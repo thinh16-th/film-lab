@@ -27,6 +27,30 @@
     const F = FL.frames.STYLES[id], D = FL.DEFAULT_RECIPE;
     return Object.assign(r, { frameStyle: id, framePad: (F && F.pad) || 0, frameShift: 0, frameColor: D.frameColor, frameAspect: 'none' });
   };
+  /* ----- Kiểu chụp: nửa khung, chụp chồng, cuộn phim ----- */
+  S.MODES = { one: 'Một tấm', half: 'Nửa khung', double: 'Chụp chồng' };
+  S.GAPS = { black: 'Đen', white: 'Trắng', none: 'Không có' };
+  S.REELS = [12, 24, 36];
+  /** Chỗ đặt hai tấm w x h trên một bản: dọc và vuông cạnh nhau, ngang xếp trên dưới. Cạnh dài tối đa 4096. */
+  S.pairLayout = function (w, h, gap) {
+    const stack = w > h, g = gap ? Math.min(w, h) * 0.035 : 0, k = Math.min(1, 4096 / Math.max(stack ? w : 2 * w + g, stack ? 2 * h + g : h));
+    const tw = Math.floor(w * k), th = Math.floor(h * k), q = Math.floor(g * k);
+    return { w: tw, h: th, W: stack ? tw : 2 * tw + q, H: stack ? 2 * th + q : th, at: [[0, 0], stack ? [0, th + q] : [tw + q, 0]] };
+  };
+  /** Phần giữa của ảnh w x h vừa khít ô tw x th: [x, y, rộng, cao]. */
+  S.cover = function (w, h, tw, th) {
+    const k = Math.min(w / tw, h / th), cw = tw * k, ch = th * k;
+    return [(w - cw) / 2, (h - ch) / 2, cw, ch];
+  };
+  /** Cuộn đang lắp, đọc từ localStorage; hỏng thì null. */
+  S.readReel = function (text) {
+    try {
+      const { id, size, cam } = JSON.parse(text);
+      return Number.isFinite(id) && S.REELS.includes(size) && FL.cameraById(cam) ? { id, size, cam } : null;
+    } catch (e) { return null; }
+  };
+  /** Ảnh của cuộn đang lắp thì chưa được xem. */
+  S.splitReel = (list, reel) => ({ shown: list.filter((x) => !reel || x.reel !== reel.id), latent: list.filter((x) => !!reel && x.reel === reel.id) });
   /** Các mức zoom có nút: 0,5 chỉ khi máy có góc siêu rộng. */
   S.zoomStops = (lo, hi) => [...(lo < 0.95 ? [lo] : []), ...[1, 2, 4].filter((z) => z >= lo && z <= hi + 0.01)];
   /** Kéo ngang 90 điểm là gấp đôi, nên cảm giác đều ở mọi mức. */
@@ -117,14 +141,14 @@
     down: '<path d="m6 9 6 6 6-6"/>',
   };
   const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
-  const PREF = 'filmlab.shoot', SHARED = 'filmlab.shared', WARM = 120000; // giữ camera chờ sẵn khi xem cuộn
+  const PREF = 'filmlab.shoot', SHARED = 'filmlab.shared', REEL = 'filmlab.reel', FIRST = -1, WARM = 120000; // giữ camera chờ sẵn khi xem cuộn
   const FLASH = { off: 'Tắt', auto: 'Tự động', on: 'Bật' };
   const num = (z) => String(Math.round(z * 10) / 10).replace('.', ',');
 
   FL.initShoot = function (app) {
     const { $, el, state, status, makeCanvas } = app;
     const box = $('shoot');
-    const pref = { cam: 'ccd', aspect: '3:4', grid: false, timer: 0, front: false, mirror: true, flash: 'off', full: false, date: true, recent: [] };
+    const pref = { cam: 'ccd', aspect: '3:4', grid: false, timer: 0, front: false, mirror: true, flash: 'off', full: false, date: true, recent: [], mode: 'one', gap: 'black', reel: 24 };
     try {
       const old = JSON.parse(localStorage.getItem(PREF)) || {};
       if (FL.cameraById(old.cam)) pref.cam = old.cam;
@@ -132,6 +156,9 @@
       for (const k of ['grid', 'front', 'mirror', 'full', 'date']) if (typeof old[k] === 'boolean') pref[k] = old[k];
       if ([0, 3, 10].includes(old.timer)) pref.timer = old.timer;
       if (old.flash in FLASH) pref.flash = old.flash;
+      if (old.mode in S.MODES) pref.mode = old.mode;
+      if (old.gap in S.GAPS) pref.gap = old.gap;
+      if (S.REELS.includes(old.reel)) pref.reel = old.reel;
       if (Array.isArray(old.recent)) pref.recent = old.recent.filter(FL.cameraById).slice(0, 4);
     } catch (e) { /* chưa có hoặc hỏng: dùng mặc định */ }
     const keep = () => { try { localStorage.setItem(PREF, JSON.stringify(pref)); } catch (e) { /* chế độ riêng tư */ } };
@@ -150,11 +177,13 @@
     const flipBtn = icon('flip', 'Đổi camera trước, sau', () => { if (cam.locked) return; pref.front = !pref.front; keep(); start(); }, 'round shFlip');
     const mirrorBtn = el('button', { class: 'shChip shMirror', onclick: () => { pref.mirror = !pref.mirror; keep(); sync(); status(pref.mirror ? 'Soi gương: ảnh lưu ra giống hệt lúc ngắm.' : 'Không soi gương: chữ đọc được, ảnh như người khác nhìn bạn.'); } });
     const tip = el('button', { class: 'shChip shTip', onclick: () => { if (tip.cam) setCam(tip.cam); hideTip(); } });
-    const finder = el('div', { class: 'shFinder' }, [canvas, lines, safe, blink]);
+    const ghost = el('img', { class: 'shGhost', alt: '' }), pairPic = el('img', { alt: '' });
+    const pairChip = el('div', { class: 'shPair' }, [pairPic, el('span', { text: 'Chụp tấm 2' }), el('button', { 'aria-label': 'Bỏ tấm 1', title: 'Bỏ tấm 1', text: '×', onclick: () => dropFirst() })]);
+    const finder = el('div', { class: 'shFinder' }, [canvas, ghost, lines, safe, blink]);
     const count = el('div', { class: 'shCount', 'aria-live': 'assertive' });
     const why = el('p'), open = text('Mở camera', () => { cam.redraws = []; start(); }, 'primary');
     const cover = el('div', { class: 'shCover' }, [why, open]);
-    const over = el('div', { class: 'shOver' }, [tip, mirrorBtn, dial, zoomBar, flipBtn]);
+    const over = el('div', { class: 'shOver' }, [tip, pairChip, mirrorBtn, dial, zoomBar, flipBtn]);
     const specText = el('pre'), spec = el('div', { class: 'shSpec', hidden: '' }, [specText, el('div', { class: 'btnRow' }, [text('Sao chép', async () => {
       try { await navigator.clipboard.writeText(specText.textContent); status('Đã sao chép thông số.'); } catch (e) { status('Không sao chép được, hãy chụp màn hình.', true); }
     }, 'small'), text('Đóng', () => { spec.hidden = true; }, 'small')])]);
@@ -171,10 +200,11 @@
     const toggle = (label, sub, key, after) => { const b = el('button', { class: 'shRow', role: 'switch', onclick: () => { pref[key] = !pref[key]; keep(); if (after) after(); sync(); } }, [el('span', {}, [el('b', { text: label }), el('small', { text: sub })]), el('i')]); b.key = key; return b; };
     const pick = el('input', { type: 'file', accept: 'image/jpeg', capture: 'environment', hidden: '' });
     const wake = (again) => { if (cam.resume && state.tab === 'shoot' && roll.hidden && !active()) start(again === true); };
-    pick.addEventListener('change', () => { const f = pick.files[0]; pick.value = ''; if (f) add({ file: f, aspect: null, via: 'camera gốc' }); wake(); });
+    pick.addEventListener('change', () => { const f = pick.files[0]; pick.value = ''; if (f) fromPhone(f); wake(); });
     pick.addEventListener('cancel', wake);
     const rowsOf = [toggle('Ảnh nét tối đa', 'Lấy đủ cảm biến, mỗi tấm chờ lâu hơn', 'full', () => { cam.fails = 0; }), toggle('Lưới', 'Chia ba khung ngắm', 'grid'), toggle('Dấu ngày', 'In ngày nếu máy đang chọn có', 'date', () => { look = null; })];
-    const menu = el('div', { class: 'shMenu', hidden: '' }, [...rowsOf,
+    const gapSub = el('small'), gapRow = el('button', { class: 'shRow', onclick: () => { const k = Object.keys(S.GAPS); pref.gap = k[(k.indexOf(pref.gap) + 1) % k.length]; keep(); sync(); } }, [el('span', {}, [el('b', { text: 'Vạch giữa nửa khung' }), gapSub])]);
+    const menu = el('div', { class: 'shMenu', hidden: '' }, [...rowsOf, gapRow,
       el('button', { class: 'shRow', onclick: () => { menu.hidden = true; pick.click(); if (active()) { cam.resume = true; stop(); why.textContent = 'Camera tạm nghỉ trong lúc bạn dùng camera gốc.'; } } }, [el('span', {}, [el('b', { text: 'Camera gốc của máy' }), el('small', { text: 'HDR, chụp đêm; chụp xong tự áp màu' })])]),
       el('button', { class: 'shRow', onclick: () => { menu.hidden = true; spec.hidden = false; showSpec(); } }, [el('span', {}, [el('b', { text: 'Thông số camera' }), el('small', { text: 'Độ nét, tốc độ, zoom, đèn' })])]), pick]);
 
@@ -184,6 +214,10 @@
     const shut = el('button', { class: 'shShut', 'aria-label': 'Chụp', onclick: () => take() });
     const filmBtn = el('button', { class: 'shFilm', onclick: () => openSheet(null) });
     const keys = el('div', { class: 'shKeys' }, [rollBtn, shut, filmBtn]);
+    const modeBtns = Object.entries(S.MODES).map(([id, name]) => { const b = el('button', { text: name, onclick: () => setMode(id) }); b.mode = id; return b; });
+    const modes = el('div', { class: 'shModes', role: 'group', 'aria-label': 'Kiểu chụp' }, [...modeBtns, el('button', { text: 'Lắp cuộn', onclick: () => pickReel() })]);
+    const reelName = el('b'), reelLeft = el('small'), reelGo = text('Tráng', () => developReel(), 'small');
+    const reelBar = el('div', { class: 'shReel' }, [el('span', {}, [reelName, reelLeft]), text('Bỏ cuộn', () => unloadReel(), 'small'), reelGo]);
     const white = el('div', { class: 'shWhite', 'aria-hidden': 'true', hidden: '' });
 
     const RVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
@@ -201,7 +235,11 @@
       return r;
     }
     function lookNow() {
-      if (!look || look.id !== pref.cam) { const full = recipeOf(pref.cam, pref.date); look = { id: pref.cam, full, live: { ...full, frameStyle: 'none', frameAspect: 'none' } }; stampKey = ''; }
+      const id = reel ? `cuộn ${reel.cam}` : pref.cam;
+      if (!look || look.id !== id) { // đang chụp cuộn: ngắm ảnh thường, màu film chỉ thấy khi tráng
+        const full = recipeOf(reel ? reel.cam : pref.cam, pref.date);
+        look = { id, full, live: reel ? FL.normalizeRecipe({ v: 2 }) : { ...full, frameStyle: 'none', frameAspect: 'none' } }; stampKey = '';
+      }
       return look;
     }
     function setCam(id) {
@@ -303,10 +341,10 @@
         paintVideo(feed, c, flip);
         engine.setImage(feed);
       }
-      const L = lookNow(), now = new Date(), key = [L.id, w, h, now.getHours(), now.getMinutes()].join();
+      const L = lookNow(), now = new Date(), key = [L.id, pref.mode, w, h, now.getHours(), now.getMinutes()].join();
       if (key !== stampKey) {
         stampKey = key;
-        const lay = L.full.frameStyle === 'none' ? null : FL.frames.layout(L.full.frameStyle, w, h, { pad: L.full.framePad, fit: L.full.frameFit, shift: L.full.frameShift });
+        const lay = L.full.frameStyle === 'none' || (!reel && pref.mode === 'half') ? null : FL.frames.layout(L.full.frameStyle, w, h, { pad: L.full.framePad, fit: L.full.frameFit, shift: L.full.frameShift });
         stamp = L.live.stampFmt === 'none' ? null : FL.stamp.make(L.live, now, w, h, lay ? lay.crop : null);
         // khung lấy liền che bớt mép: làm tối phần sẽ bị che
         const k = lay && (lay.crop.w < w - 1 || lay.crop.h < h - 1) ? lay.crop : null;
@@ -417,7 +455,7 @@
       x.drawImage(video, 0, 0, 64, 64);
       const s = FL.analyze(x.getImageData(0, 0, 64, 64).data), g = FL.suggestCams(s, pref.front), old = cam.scene;
       cam.scene = { ...g, meanL: s.meanL, twice: !!old && old.why === g.why, told: old && old.why === g.why ? old.told : false };
-      if (cam.scene.twice && !cam.scene.told && !g.ids.includes(pref.cam) && sheet.hidden && roll.hidden && !cam.counting) {
+      if (cam.scene.twice && !cam.scene.told && !g.ids.includes(pref.cam) && !reel && sheet.hidden && roll.hidden && !cam.counting) {
         cam.scene.told = true;
         const c = FL.cameraById(g.ids[0]);
         tip.cam = c.id;
@@ -507,6 +545,7 @@
         if (!swipe || e.type !== 'pointerup' || !cam.stream) return;
         const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
         if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy) && e.timeStamp - swipe.t < 600) {
+          if (reel) { status('Đang dở cuộn, chưa đổi được máy.'); swipe = null; return; }
           const list = FL.CAMERAS, i = list.findIndex((c) => c.id === pref.cam);
           setCam(list[(i + (dx < 0 ? 1 : -1) + list.length) % list.length].id);
           status(FL.cameraById(pref.cam).name);
@@ -580,6 +619,7 @@
       if (!cam.stream || cam.opening || cam.paused) return;
       if (track().muted) { reopen('bấm chụp lúc camera bị ngắt'); return; } // chụp lúc này chỉ ra ảnh đen
       if (cam.stuck) { reopen('bấm chụp lúc đứng hình'); status('Camera vừa đứng, đang mở lại. Hãy bấm chụp lần nữa.', true); return; } // đừng lưu lại hình cũ
+      if (reelFull()) { status('Hết cuộn rồi. Bấm Tráng để xem ảnh.'); return; }
       const token = cam.token, gone = () => token !== cam.token;
       hideTip(); menu.hidden = true;
       if (pref.timer) {
@@ -595,7 +635,7 @@
         if (cam.cancel || gone()) return;
       }
       const t0 = performance.now(), lit = S.needFlash(pref.flash, cam.scene && cam.scene.meanL), screen = lit && pref.front, torch = lit && !pref.front && !!cam.caps.torch;
-      const how = { cam: pref.cam, aspect: pref.aspect, mirror: mirrored(), zoom: digital(), date: pref.date, thumb: '' };
+      const how = { cam: pref.cam, aspect: pref.aspect, mirror: mirrored(), zoom: digital(), date: pref.date, thumb: '' }, mode = reel ? 'one' : pref.mode;
       cam.lastTap = performance.now();
       cam.locked = true;
       let raw = null, blob = null, broke = false;
@@ -603,7 +643,7 @@
         if (screen) { white.hidden = false; await wait(420); } // chờ camera quen sáng
         if (torch) { cam.torch = true; await tune(cam.zoom, true).catch(() => { cam.torch = false; }); await wait(450); }
         if (gone()) return;
-        how.thumb = quick();
+        if (!reel) how.thumb = quick();
         blink.classList.remove('go'); void blink.offsetWidth; blink.classList.add('go');
         raw = grab(); how.via = 'khung hình'; // lấy trước: ảnh tĩnh hỏng thì camera có thể đã đen
         if (pref.full && root.ImageCapture && !cam.fails) {
@@ -623,21 +663,24 @@
         sync();
       }
       // nút chụp đã mở lại; phần dưới chạy tiếp phía sau
-      if (raw || blob) {
+      if ((raw || blob) && mode !== 'one') await pairUp(mode, how, raw, blob);
+      else if (raw || blob) {
         const item = place(how);
         try {
           const z = blob && raw ? await sameView(raw, blob, how.aspect).catch(() => 1) : 1;
           if (!z) { blob = null; item.via = 'khung hình'; } else item.zoom *= z;
           item.file = blob || await jpeg(raw); raw = null;
-          if (items.includes(item)) await store1(item); } catch (e) { drop(item); status(`Chưa giữ được ảnh: ${e.message}`, true); sync(); }
+          if (has(item)) await store1(item);
+          if (reelFull()) status('Hết cuộn. Bấm Tráng để xem ảnh.'); } catch (e) { drop(item); status(`Chưa giữ được ảnh: ${e.message}`, true); sync(); }
       }
       if (cam.queued) { cam.queued = false; if (!gone()) take(); }
     }
 
     /* ----- Cuộn phim ----- */
-    let items = [], sel = null, big = null, lastId = 0, busy = false, devTimer = 0;
+    let items = [], latent = [], first = null, pairs = Promise.resolve(), sel = null, big = null, lastId = 0, busy = false, devTimer = 0;
     const urls = new Map();
     const store = root.indexedDB ? openRoll() : null;
+    const has = (x) => items.includes(x) || latent.includes(x);
     const copy = async (b) => new Blob([await b.arrayBuffer()], { type: b.type });
     /** Ảnh đọc từ kho chỉ là lối dẫn tới file; Safari xoá file đó khi ghi đè lên tấm ấy, nên phải chép vào bộ nhớ trước. */
     async function hold(x) {
@@ -659,15 +702,15 @@
     const save = (x) => inLine(async () => {
       if (!store) throw new Error('trình duyệt không có chỗ cất');
       await hold(x);
-      if (!items.includes(x)) return; // vừa bị xoá
+      if (!has(x)) return; // vừa bị xoá
       const { failed, lost, disk, prev, ...rec } = x;
       await store.put(prev ? { ...rec, ...prev } : rec); // đang đổi máy dở thì cất bản cũ còn tốt
     });
     function place(how) {
       const time = Date.now();
       lastId = Math.max(time, lastId + 1);
-      const item = { id: lastId, time, file: null, w: 0, h: 0, out: null, thumb: '', shared: false, cam: pref.cam, aspect: null, mirror: false, zoom: 1, date: pref.date, via: '', ...how };
-      items.push(item);
+      const item = { id: lastId, time, file: null, w: 0, h: 0, out: null, thumb: '', shared: false, cam: pref.cam, aspect: null, mirror: false, zoom: 1, date: pref.date, via: '', ...how, ...(reel ? { cam: reel.cam, reel: reel.id } : {}) };
+      (reel ? latent : items).push(item);
       sync();
       return item;
     }
@@ -676,15 +719,110 @@
       try {
         await save(item);
         delete item.lost;
-        for (const x of items) if (x.lost && x.file) save(x).then(() => { delete x.lost; }, () => {}); // kho đã ghi lại được: cất bù
+        for (const x of [...items, ...latent]) if (x.lost && x.file) save(x).then(() => { delete x.lost; }, () => {}); // kho đã ghi lại được: cất bù
       } catch (e) {
         item.lost = true;
-        status(`Không cất được vào cuộn (${e.message}). Hãy lưu tấm này trước khi đóng trang.`, true);
+        status(`Không cất được vào cuộn (${e.message}). ${latent.includes(item) ? 'Hãy tráng cuộn rồi lưu ảnh' : 'Hãy lưu tấm này'} trước khi đóng trang.`, true);
       }
       developSoon();
     }
     const add = (how) => store1(place(how));
-    const drop = (x) => { const i = items.indexOf(x); if (i >= 0) items.splice(i, 1); };
+    const drop = (x) => { for (const list of [items, latent]) { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); } };
+
+    /* ----- Nửa khung, chụp chồng: ghép thành một bản gốc rồi mới áp màu ----- */
+    /** Cắt, lật, phóng một lần chụp đúng như lúc ngắm. */
+    async function bake(src, how, max) {
+      const bmp = src instanceof Blob ? await createImageBitmap(src, { imageOrientation: 'from-image' }) : src;
+      const k = S.crop(bmp.width, bmp.height, how.aspect, how.zoom), [w, h] = S.fit(k.w * bmp.width, k.h * bmp.height, max), c = makeCanvas(w, h), x = c.getContext('2d', { alpha: false });
+      if (how.mirror) x.setTransform(-1, 0, 0, 1, w, 0);
+      x.drawImage(bmp, k.x * bmp.width, k.y * bmp.height, k.w * bmp.width, k.h * bmp.height, 0, 0, w, h);
+      if (bmp !== src) bmp.close();
+      return c;
+    }
+    function combine(mode, a, b) {
+      const L = mode === 'half' ? S.pairLayout(a.width, a.height, pref.gap !== 'none') : { w: a.width, h: a.height, W: a.width, H: a.height, at: [[0, 0], [0, 0]] };
+      const c = makeCanvas(L.W, L.H), x = c.getContext('2d', { alpha: false });
+      x.fillStyle = mode === 'half' && pref.gap === 'white' ? '#fff' : '#000';
+      x.fillRect(0, 0, L.W, L.H);
+      if (mode === 'double') x.globalAlpha = 0.78; // mỗi lần phơi bớt sáng để hai hình cộng lại không cháy
+      x.drawImage(a, 0, 0, a.width, a.height, 0, 0, L.w, L.h);
+      if (mode === 'double') x.globalCompositeOperation = 'screen';
+      x.drawImage(b, ...S.cover(b.width, b.height, L.w, L.h), ...L.at[1], L.w, L.h);
+      return c;
+    }
+    const inPair = (job) => { const p = pairs.then(job); pairs = p.catch(() => {}); return p; }; // bấm nhanh hai lần: tấm một phải xong trước
+    const pairUp = (mode, how, raw, blob) => inPair(async () => {
+      try {
+        const z = blob && raw ? await sameView(raw, blob, how.aspect).catch(() => 1) : 1;
+        const tile = await bake(z && blob ? blob : raw, { ...how, zoom: (how.zoom || 1) * (z || 1) }, mode === 'half' ? 3000 : 4032);
+        if (!first) {
+          let thumb = how.thumb;
+          if (!thumb) { const [w, h] = S.fit(tile.width, tile.height, 300), c = makeCanvas(w, h); c.getContext('2d').drawImage(tile, 0, 0, w, h); thumb = c.toDataURL('image/jpeg', 0.75); }
+          first = { id: FIRST, file: await jpeg(tile), thumb, cam: how.cam, date: how.date };
+          sync();
+          if (store) await inLine(() => store.put(first)).catch(() => {}); // không cất được thì vẫn chụp tiếp tấm hai được
+          return;
+        }
+        const a = await createImageBitmap(first.file), file = await jpeg(combine(mode, a, tile));
+        a.close();
+        const item = place({ file, cam: how.cam, date: how.date, via: S.MODES[mode].toLowerCase() });
+        await store1(item);
+        await dropFirst();
+      } catch (e) { status(`Chưa ghép được: ${e.message}. ${first ? 'Tấm 1 vẫn còn, hãy chụp lại tấm 2.' : 'Hãy chụp lại.'}`, true); }
+    });
+    async function dropFirst() {
+      first = null;
+      sync();
+      if (store) await inLine(() => store.del(FIRST)).catch(() => {});
+    }
+    function setMode(id) {
+      if (cam.counting) return;
+      pref.mode = id; keep(); sync();
+      if (id === 'one') inPair(async () => { // tấm một đang chờ thì thành ảnh thường
+        if (!first) return;
+        const { file, cam: c, date } = first;
+        await store1(place({ file, cam: c, date, via: 'tấm lẻ' }));
+        await dropFirst();
+        status('Tấm 1 đã được giữ thành một ảnh thường.');
+      });
+    }
+    function fromPhone(f) {
+      if (reelFull()) { status('Hết cuộn rồi. Bấm Tráng để xem ảnh.', true); return; }
+      const how = { aspect: null, via: 'camera gốc' };
+      if (reel || pref.mode === 'one') add({ file: f, ...how });
+      else pairUp(pref.mode, { ...how, cam: pref.cam, date: pref.date, mirror: false, zoom: 1, thumb: '' }, null, f);
+    }
+
+    /* ----- Cuộn 12, 24, 36: chụp hết rồi mới được xem ----- */
+    let reel = null;
+    try { reel = S.readReel(localStorage.getItem(REEL)); } catch (e) { /* chế độ riêng tư */ }
+    const reelFull = () => !!reel && latent.length >= reel.size;
+    function setReel(x) {
+      reel = x; look = null;
+      try { if (x) localStorage.setItem(REEL, JSON.stringify(x)); else localStorage.removeItem(REEL); } catch (e) { /* tải lại trang thì ảnh của cuộn hiện ra như ảnh thường */ }
+    }
+    function pickReel() {
+      if (cam.locked || cam.counting) return;
+      if (first) { status('Hãy chụp nốt tấm 2, hoặc bấm × để bỏ tấm 1, rồi mới lắp cuộn.', true); return; }
+      openSheet(null, (id) => { setReel({ id: Date.now(), size: pref.reel, cam: id }); status(`Đã lắp cuộn ${pref.reel} kiểu. Chụp xong mới xem được ảnh.`); });
+    }
+    function developReel() {
+      const n = latent.length, left = reel ? reel.size - n : 0;
+      if (!n || cam.locked || cam.counting || (left > 0 && !confirm(`Tráng luôn ${n} kiểu đã chụp? ${left} kiểu còn lại sẽ bỏ.`))) return;
+      items = [...items, ...latent].sort((a, b) => a.id - b.id);
+      latent = [];
+      setReel(null);
+      showRoll(true);
+      status(`Đang tráng ${n} ảnh.`);
+    }
+    async function unloadReel() {
+      if (cam.locked || cam.counting || !reel) return;
+      if (latent.length && !confirm(`Bỏ cuộn và xoá ${latent.length} ảnh chưa tráng? Không lấy lại được.`)) return;
+      const list = latent, id = reel.id;
+      try { for (const x of list.slice()) { if (store) await inLine(() => store.del(x.id)); drop(x); } } catch (e) { status(`Không xoá được: ${e.message}`, true); sync(); return; }
+      if (reel && reel.id === id) setReel(null);
+      sync();
+    }
     async function imageOf(item, light) {
       const img = await app.makeImage(new File([item.file], S.fileName(item), { type: item.file.type || 'image/jpeg', lastModified: item.time }), light);
       img.recipe = S.withFrame(recipeOf(item.cam, item.date !== false), item.frame);
@@ -841,19 +979,21 @@
     const sheetBody = el('div', { class: 'shSheetBody' }), sheetTitle = el('b');
     const sheet = el('div', { class: 'shSheet', hidden: '', role: 'dialog', 'aria-label': 'Chọn máy film' }, [el('div', { class: 'shSheetTop' }, [sheetTitle, icon('down', 'Đóng', () => { sheet.hidden = true; sync(); })]), sheetBody]);
     let sheetFor = null, paintJob = 0;
-    async function openSheet(item) {
+    /** load: đang chọn máy để lắp cuộn. */
+    async function openSheet(item, load) {
       if (cam.counting || cam.locked) return;
       sheetFor = item; menu.hidden = true; hideTip();
-      sheetTitle.textContent = item ? 'Đổi máy cho ảnh này' : 'Chọn máy film';
+      sheetTitle.textContent = item ? 'Đổi máy cho ảnh này' : load ? 'Lắp cuộn phim' : 'Chọn máy film';
       const g = cam.scene && !item ? cam.scene : null, cards = [];
       const group = (name, ids) => (ids.length ? [el('h3', { text: name }), el('div', { class: 'shCards' }, ids.map((id) => {
         const c = FL.cameraById(id), art = el('span', { class: 'art' });
         art.innerHTML = FL.cameraSvg(c);
-        const b = el('button', { class: 'shCard', 'data-cam': id, onclick: () => { if (sheetFor) { refilm(sheetFor, { cam: id }); sheet.hidden = true; } else setCam(id); sync(); } }, [art, el('b', { text: c.name }), el('small', { text: c.line })]);
+        const b = el('button', { class: 'shCard', 'data-cam': id, onclick: () => { if (load) { load(id); sheet.hidden = true; } else if (sheetFor) { refilm(sheetFor, { cam: id }); sheet.hidden = true; } else setCam(id); sync(); } }, [art, el('b', { text: c.name }), el('small', { text: c.line })]);
         cards.push({ id, art });
         return b;
       }))] : []);
-      sheetBody.replaceChildren(...group(g ? `Hợp cảnh này: ${g.why}` : '', g ? g.ids : []), ...(item ? [] : group('Vừa dùng', pref.recent.filter((id) => id !== pref.cam))),
+      const sizes = load ? S.REELS.map((n) => el('button', { class: 'btn', text: `${n} kiểu`, 'aria-pressed': String(n === pref.reel), onclick: () => { pref.reel = n; keep(); sizes.forEach((b, i) => b.setAttribute('aria-pressed', String(S.REELS[i] === n))); } })) : [];
+      sheetBody.replaceChildren(...(load ? [el('div', { class: 'shSizes' }, sizes), el('p', { class: 'shNote', text: 'Chọn máy để lắp phim. Trong lúc chụp không đổi máy, không xem lại ảnh; màu film hiện ra khi tráng.' })] : []), ...group(g ? `Hợp cảnh này: ${g.why}` : '', g ? g.ids : []), ...(item ? [] : group('Vừa dùng', pref.recent.filter((id) => id !== pref.cam))),
         ...FL.CAM_CATS.flatMap((k) => group(k.name, FL.CAMERAS.filter((c) => c.cat === k.id).map((c) => c.id))));
       sheetBody.scrollTop = 0;
       sheet.hidden = false;
@@ -923,6 +1063,7 @@
     function drawRoll() {
       const list = S.targets(items, sel, big), wet = list.filter((x) => !x.out && !x.failed).length, done = S.splitSaved(list.filter((x) => x.out)), okay = done.fresh.length + done.old.length, mixed = !!sel && !!done.fresh.length && !!done.old.length;
       title.textContent = big ? `${items.length - items.indexOf(big)} / ${items.length}` : sel ? `Đã chọn ${sel.size}` : `Cuộn phim, ${items.length} ảnh`;
+      grid.classList.toggle('dark', items.some((x) => x.reel && !x.out && !x.failed));
       pickBtn.style.display = big || !items.length ? 'none' : '';
       pickBtn.textContent = sel ? 'Xong' : 'Chọn';
       grid.hidden = !!big; photo.hidden = !big;
@@ -937,7 +1078,7 @@
         }) : [el('p', { text: 'Chưa có ảnh nào.' })]));
       }
       const c = big && FL.cameraById(big.cam);
-      info.textContent = big ? `${c ? c.name : ''}${big.frame ? ` · khung ${(FL.frames.STYLES[big.frame] || { name: 'không' }).name}` : ''}${big.w ? ` · gốc ${big.w} × ${big.h}` : ''} · ${big.via}${big.shared ? ' · đã chia sẻ' : ' · chưa lưu'}` : mixed ? `Bỏ qua ${done.old.length} ảnh đã lưu.` : items.some((x) => !x.shared) ? 'Chấm cam: chưa lưu vào thư viện.' : '';
+      info.textContent = big ? `${c ? c.name : ''}${big.frame ? ` · khung ${(FL.frames.STYLES[big.frame] || { name: 'không' }).name}` : ''}${big.w ? ` · gốc ${big.w} × ${big.h}` : ''} · ${big.via}${big.reel ? ' · từ cuộn' : ''}${big.shared ? ' · đã chia sẻ' : ' · chưa lưu'}` : mixed ? `Bỏ qua ${done.old.length} ảnh đã lưu.` : items.some((x) => !x.shared) ? 'Chấm cam: chưa lưu vào thư viện.' : '';
       vis(allBtn, mixed && !wet); allBtn.textContent = `Lưu cả ${okay}`;
       vis(editBtn, big); vis(filmOf, big); vis(frameBtn, big); vis(delBtn, big || sel);
       delBtn.disabled = !list.length;
@@ -945,7 +1086,7 @@
       saveBtn.textContent = wet ? `Đang áp màu, còn ${wet}…` : big ? 'Lưu ảnh' : mixed ? `Lưu ${done.fresh.length} ảnh mới` : okay ? `Lưu ${okay} ảnh` : sel ? 'Chọn ảnh để lưu' : 'Đã lưu hết';
     }
     function sync() {
-      const live = !!cam.stream && !cam.opening, c = FL.cameraById(pref.cam);
+      const live = !!cam.stream && !cam.opening, c = FL.cameraById(reel ? reel.cam : pref.cam), waiting = !!first && !reel;
       vis(cover, !live); vis(open, !cam.opening || cam.slow);
       finder.classList.toggle('off', !live);
       vis(over, live);
@@ -964,7 +1105,19 @@
       moreBtn.setAttribute('aria-expanded', String(!menu.hidden));
       for (const b of rowsOf) b.setAttribute('aria-checked', String(pref[b.key]));
       vis(lines, pref.grid);
-      shut.disabled = !live;
+      vis(modes, !reel); vis(reelBar, reel); vis(strip, !reel);
+      for (const b of modeBtns) b.setAttribute('aria-pressed', String(b.mode === pref.mode));
+      gapSub.textContent = S.GAPS[pref.gap];
+      vis(pairChip, waiting); vis(ghost, waiting && pref.mode === 'double');
+      if (first && pairPic.getAttribute('src') !== first.thumb) pairPic.src = ghost.src = first.thumb;
+      if (reel) {
+        reelName.textContent = `Cuộn ${c.name}`;
+        reelLeft.textContent = reelFull() ? `Đã hết ${reel.size} kiểu` : `Đã chụp ${latent.length} / ${reel.size}`;
+        reelGo.disabled = !latent.length;
+        reelGo.classList.toggle('primary', reelFull());
+      }
+      filmBtn.disabled = !!reel;
+      shut.disabled = !live || reelFull();
       shut.classList.toggle('wait', cam.locked);
       shut.setAttribute('aria-label', cam.counting ? 'Huỷ chụp' : 'Chụp');
       for (const b of [...strip.children, ...sheetBody.querySelectorAll('.shCard')]) b.setAttribute('aria-pressed', String(b.dataset.frame ? !!sheetFor && b.dataset.frame === S.withFrame(recipeOf(sheetFor.cam, false), sheetFor.frame).frameStyle : b.dataset.cam === (sheetFor && !sheet.hidden ? sheetFor.cam : pref.cam)));
@@ -980,7 +1133,7 @@
     for (const k of ['gesturestart', 'gesturechange']) box.addEventListener(k, (e) => { if (!box.classList.contains('zoomed')) e.preventDefault(); }); // Safari: đừng phóng cả trang
     const pageZoom = () => box.classList.toggle('zoomed', !!root.visualViewport && root.visualViewport.scale > 1.01); // vào đây khi trang đang phóng sẵn: phải cho thu lại
     if (root.visualViewport) root.visualViewport.addEventListener('resize', pageZoom);
-    box.append(top, view, strip, keys, menu, roll, sheet, video, white);
+    box.append(top, view, modes, reelBar, strip, keys, menu, roll, sheet, video, white);
     document.addEventListener('visibilitychange', () => {
       if (state.tab !== 'shoot') return;
       if (document.hidden) { if (active()) { cam.resume = true; stop(); } } else wake();
@@ -988,8 +1141,10 @@
     if (store) store.all().then((old) => {
       const m = marks();
       for (const x of old) { x.disk = true; x.shared = x.shared || m.has(x.id); x.savedAt = m.get(x.id) || x.savedAt || 0; }
-      items = [...old.filter((x) => !items.some((y) => y.id === x.id)), ...items].sort((a, b) => a.id - b.id);
-      lastId = items.length ? items[items.length - 1].id : 0;
+      const now = [...items, ...latent], all = [...old.filter((x) => x.id > 0 && !now.some((y) => y.id === x.id)), ...now].sort((a, b) => a.id - b.id), part = old.find((x) => x.id === FIRST);
+      ({ shown: items, latent } = S.splitReel(all, reel));
+      lastId = all.length ? all[all.length - 1].id : 0;
+      if (part && !first) inPair(async () => { const file = await copy(part.file); if (!first) { first = { id: FIRST, file, thumb: part.thumb, cam: part.cam, date: part.date }; sync(); } });
       sync();
       developSoon();
     }).catch(() => status('Không đọc được cuộn phim đã cất.', true));

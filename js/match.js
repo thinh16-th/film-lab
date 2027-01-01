@@ -165,6 +165,7 @@
   const each = (a, f) => { // chạy trên mọi số của phần Chỉnh, kể cả từng màu
     const o = {};
     for (const k of FL.PARTS.adjust) {
+      if (k === 'curve') { o.curve = copy(a.curve); continue; } // đường cong không dò được, giữ nguyên
       if (k !== 'hsl') { o[k] = f(a[k], (x) => x[k], FL.RANGES[k], HUES.includes(k)); continue; }
       o.hsl = {};
       for (const b of FL.HSL_BANDS) o.hsl[b.key] = a.hsl[b.key].map((v, j) => f(v, (x) => x.hsl[b.key][j], [-100, 100], false));

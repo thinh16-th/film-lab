@@ -32,7 +32,7 @@
 
       const S = FL.SHADERS;
       this.prog = {};
-      for (const k of ['color', 'motion', 'bright', 'blur', 'lens', 'final', 'compose']) this.prog[k] = this._program(S.vert, S[k]);
+      for (const k of ['color', 'detail', 'motion', 'bright', 'blur', 'lens', 'final', 'compose']) this.prog[k] = this._program(S.vert, S[k]);
 
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -53,6 +53,11 @@
       this.fbH = this._target();
       this.fbI = this._target(); // ảnh sau nét mờ; đổi chỗ với fbA sau khi vẽ
       this.stamp = this._texture();
+      this.curve = this._texture();
+      this.curveKey = '';
+      this.noLut = this._lut3d(1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); // sampler3D luôn cần một texture 3D
+      this.lut = null;
+      this.lutId = '';
       this.stampFrom = null;     // canvas dấu ngày đang nằm trong texture
     }
 
@@ -83,6 +88,43 @@
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       return t;
+    }
+
+    _lut3d(n, inside, format, type, data) {
+      const gl = this.gl, T = gl.TEXTURE_3D, t = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(T, t);
+      for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(T, k, gl.LINEAR);
+      for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(T, k, gl.CLAMP_TO_EDGE);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage3D(T, 0, inside, n, n, n, 0, format, type, data);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.activeTexture(gl.TEXTURE0);
+      return t;
+    }
+
+    /** Đặt bảng đường cong và LUT cho pass màu. LUT chưa có trên máy thì bỏ qua. */
+    _grade(r) {
+      const gl = this.gl, table = FL.curveTable(r), key = table ? JSON.stringify([r.whites, r.blacks, r.curve]) : '';
+      this._tex('uCurve', 6, this.curve);
+      if (key !== this.curveKey || !this.curveSet) {
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 256, 1, 0, gl.RGBA, gl.FLOAT, table || new Float32Array(1024));
+        this.curveKey = key; this.curveSet = true;
+      }
+      this._f('uCurveOn', table ? 1 : 0);
+      const L = r.lut ? FL.luts && FL.luts.get(r.lut) : null;
+      if (L && this.lutId !== L.id) {
+        if (this.lut) gl.deleteTexture(this.lut);
+        this.lut = this._lut3d(L.size, gl.RGB16F, gl.RGB, gl.FLOAT, L.data);
+        this.lutId = L.id;
+      }
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_3D, L ? this.lut : this.noLut);
+      this._i('uLut', 7);
+      this._f('uLutAmt', L ? r.strength / 100 : 0);
+      this._f('uLutSize', L ? L.size : 1);
     }
 
     _target() {
@@ -272,6 +314,7 @@
       this._v('uSplitH', tone(r.splitHigh));
       this._f('uSplitSAmt', 1);
       this._f('uSplitHAmt', 1);
+      this._grade(r);
       const lamps = original ? [] : FL.lamps(r);
       this._i('uLamps', lamps.length);
       if (lamps.length) {
@@ -287,6 +330,25 @@
         this._f('uLampDark', r.lightDark / 100);
       }
       this._draw();
+
+      // Khử mù, rõ nét, sắc nét
+      if (!original && (r.clarity || r.dehaze || r.sharp)) {
+        if (r.clarity || r.dehaze) {
+          this._mipmap(this.fbA.tex, true);
+          this._blurChain(this.fbA.tex, this.fbH, this.fbG, 1, 3);
+          this._mipmap(this.fbA.tex, false);
+        }
+        this._resize(this.fbI, W, H);
+        this._use(P.detail, this.fbI);
+        this._tex('uTex', 0, this.fbA.tex);
+        this._tex('uBase', 1, this.fbG.tex);
+        this._v('uRes', [W, H]);
+        this._f('uClarity', r.clarity / 100);
+        this._f('uDehaze', r.dehaze / 100);
+        this._f('uSharp', r.sharp / 100);
+        this._draw();
+        [this.fbA, this.fbI] = [this.fbI, this.fbA];
+      }
 
       // Nét mờ khi chụp
       if (!original && r.blurType !== 'none' && r.blurAmt > 0) {

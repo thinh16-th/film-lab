@@ -22,9 +22,11 @@
 
   FL.DEFAULT_RECIPE = {
     v: 2, // 2: filter và phần chỉnh tay tách riêng
-    preset: 'none', strength: 100,
+    preset: 'none', strength: 100, lut: '', // lut: mã của LUT đã nhập, chỉ dùng khi preset là none
     exposure: 0, contrast: 0, highlights: 0, shadows: 0, fade: 0,
     temp: 0, tint: 0, saturation: 0, vibrance: 0, density: 0, burn: 0,
+    whites: 0, blacks: 0, clarity: 0, dehaze: 0, sharp: 0,
+    curve: { m: [], r: [], g: [], b: [] }, // điểm [x, y] 0..255 của đường chung và từng kênh; rỗng là đường thẳng
     hsl: hslDefault(),
     splitShadowHue: 220, splitShadowAmt: 0, splitHighHue: 40, splitHighAmt: 0,
     grainAmt: 0, grainSize: 30, grainRough: 50,
@@ -46,6 +48,7 @@
     strength: U,
     exposure: S, contrast: S, highlights: S, shadows: S, fade: U,
     temp: S, tint: S, saturation: S, vibrance: S, density: U, burn: U,
+    whites: S, blacks: S, clarity: S, dehaze: S, sharp: U,
     splitShadowHue: H, splitShadowAmt: U, splitHighHue: H, splitHighAmt: U,
     grainAmt: U, grainSize: U, grainRough: U,
     texAmt: U, texScale: U,
@@ -79,8 +82,8 @@
 
   /* Các lớp độc lập của một công thức. Filter chỉ mang màu; đổi filter không đụng hai lớp kia. */
   FL.PARTS = {
-    filter: ['preset', 'strength'],
-    adjust: ['exposure', 'contrast', 'highlights', 'shadows', 'fade', 'temp', 'tint', 'saturation', 'vibrance', 'density', 'burn', 'hsl',
+    filter: ['preset', 'strength', 'lut'],
+    adjust: ['exposure', 'contrast', 'highlights', 'shadows', 'fade', 'temp', 'tint', 'saturation', 'vibrance', 'density', 'burn', 'hsl', 'whites', 'blacks', 'clarity', 'dehaze', 'sharp', 'curve',
       'splitShadowHue', 'splitShadowAmt', 'splitHighHue', 'splitHighAmt'],
     texture: ['grainAmt', 'grainSize', 'grainRough', 'texType', 'texAmt', 'texScale', 'texBlend',
       'halAmt', 'halThreshold', 'halSpread', 'vignette', 'dust', 'soft', 'aberr', 'flash', 'leak', 'lofi', 'seed'],
@@ -132,6 +135,7 @@
     const p = FL.presetById(r.preset), f = p ? p.recipe : {}, k = r.strength / 100;
     const out = { ...r, hsl: {} };
     for (const key of ADD_KEYS) out[key] = r[key] + (f[key] || 0) * k;
+    out.lut = p ? '' : r.lut;
     out.fade = Math.min(100, out.fade);
     out.density = Math.min(100, out.density);
     out.burn = Math.min(100, out.burn);
@@ -169,6 +173,48 @@
     return Math.min(range[1], Math.max(range[0], Math.round(n)));
   };
 
+  const CURVE_MAX = 32;
+  /** Điểm hợp lệ, xếp theo x, mỗi x một điểm. Đường thẳng thì trả về rỗng. */
+  FL.curvePoints = function (list) {
+    const seen = new Set(), out = [];
+    for (const p of Array.isArray(list) ? list : []) {
+      if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+      const [x, y] = p.slice(0, 2).map((v) => Math.min(255, Math.max(0, Math.round(v))));
+      if (!seen.has(x) && out.length < CURVE_MAX) { seen.add(x); out.push([x, y]); }
+    }
+    out.sort((a, b) => a[0] - b[0]);
+    return out.length < 2 || out.every(([x, y]) => x === y) ? [] : out;
+  };
+  /** Hàm nội suy trơn qua các điểm, không dội quá hai đầu mỗi đoạn (Fritsch-Carlson). */
+  FL.curveFn = function (pts) {
+    const n = pts.length;
+    if (n < 2) return (x) => x;
+    const d = [], m = [];
+    for (let i = 0; i < n - 1; i++) d.push((pts[i + 1][1] - pts[i][1]) / (pts[i + 1][0] - pts[i][0]));
+    for (let i = 0; i < n; i++) m.push(i === 0 ? d[0] : i === n - 1 ? d[n - 2] : d[i - 1] * d[i] <= 0 ? 0 : 2 / (1 / d[i - 1] + 1 / d[i]));
+    return (x) => {
+      if (x <= pts[0][0]) return pts[0][1];
+      if (x >= pts[n - 1][0]) return pts[n - 1][1];
+      let i = 0;
+      while (x > pts[i + 1][0]) i++;
+      const h = pts[i + 1][0] - pts[i][0], t = (x - pts[i][0]) / h, t2 = t * t, t3 = t2 * t;
+      return pts[i][1] * (2 * t3 - 3 * t2 + 1) + m[i] * h * (t3 - 2 * t2 + t) + pts[i + 1][1] * (3 * t2 - 2 * t3) + m[i + 1] * h * (t3 - t2);
+    };
+  };
+  /** Bảng 256 mức gộp Trắng, Đen, đường chung và từng kênh: [đỏ, lục, lam, chung] 0..1. null khi không chỉnh gì. */
+  FL.curveTable = function (r) {
+    const c = r.curve, on = [c.m, c.r, c.g, c.b].some((p) => p.length);
+    if (!on && !r.whites && !r.blacks) return null;
+    const [fm, ...ch] = [c.m, c.r, c.g, c.b].map(FL.curveFn), out = new Float32Array(1024), w = r.whites / 100, b = r.blacks / 100;
+    for (let i = 0; i < 256; i++) {
+      const x = i / 255, t = Math.min(1, Math.max(0, (x - 0.3) / 0.7)), s = t * t * (3 - 2 * t);
+      const y = Math.min(1, Math.max(0, x * (1 + 0.25 * w * s) + 0.12 * b * (1 - x) ** 4)), v = Math.min(255, Math.max(0, fm(y * 255)));
+      ch.forEach((f, j) => { out[i * 4 + j] = Math.min(1, Math.max(0, f(v) / 255)); });
+      out[i * 4 + 3] = v / 255;
+    }
+    return out;
+  };
+
   /** Trả về recipe đầy đủ và hợp lệ từ bất kỳ input nào. */
   FL.normalizeRecipe = function (input) {
     const src = migrate((input && typeof input === 'object' && !Array.isArray(input)) ? input : {});
@@ -181,6 +227,10 @@
     out.frameText = typeof src.frameText === 'string' ? src.frameText.replace(/\s+/g, ' ').slice(0, 60) : d.frameText;
     out.stampDate = typeof src.stampDate === 'string' && /^\d{4}-\d\d-\d\d( \d\d:\d\d)?$/.test(src.stampDate) ? src.stampDate : d.stampDate;
     out.cam = typeof src.cam === 'string' ? src.cam : d.cam;
+    out.lut = typeof src.lut === 'string' && /^[0-9a-f]{32}$/.test(src.lut) ? src.lut : d.lut;
+    const cv = (src.curve && typeof src.curve === 'object') ? src.curve : {};
+    out.curve = {};
+    for (const k of ['m', 'r', 'g', 'b']) out.curve[k] = FL.curvePoints(cv[k]);
     out.hsl = hslDefault();
     const h = (src.hsl && typeof src.hsl === 'object') ? src.hsl : {};
     for (const b of FL.HSL_BANDS) {
@@ -757,6 +807,19 @@
       hsl: { yellow: [-8, 8, 4], green: [-20, -16, 0], blue: [-30, -8, 12], aqua: [-10, 4, 6], orange: [0, 6, 6] },
       splitShadowHue: 185, splitShadowAmt: 14, splitHighHue: 40, splitHighAmt: 14,
       grainAmt: 8, grainSize: 24 } },
+    /* Theo cảnh: biển trời trong, biển ngày xám, phố nắng. Tự pha. */
+    { id: 'bluesky', cat: 'out', name: 'Trời xanh 100', recipe: { // trời trong: lam sạch, trắng trung tính, mịn hạt
+      exposure: 6, contrast: 16, highlights: -14, shadows: 6, temp: -5, tint: -2, saturation: 4, vibrance: 12,
+      hsl: { blue: [-4, 16, -12], aqua: [-8, 10, -4], green: [6, -6, 2], orange: [0, -4, 8] },
+      splitHighHue: 48, splitHighAmt: 6, grainAmt: 6, grainSize: 20 } },
+    { id: 'greysea', cat: 'out', name: 'Biển xám 800', recipe: { // ngày âm u bên biển: lục lam trầm, da vẫn ấm, hạt thô
+      exposure: 6, contrast: -8, highlights: -12, shadows: 14, fade: 10, temp: -4, saturation: -14, vibrance: 4,
+      hsl: { blue: [-16, -18, 4], aqua: [-6, -6, 4], green: [14, -26, 0], orange: [-2, 10, 6], red: [0, 8, 0] },
+      splitShadowHue: 188, splitShadowAmt: 16, splitHighHue: 36, splitHighAmt: 8, grainAmt: 28, grainSize: 42 } },
+    { id: 'stucco', cat: 'out', name: 'Phố nắng 400', recipe: { // tường vôi dưới nắng gắt: kem ấm, bóng râm lam nhẹ
+      exposure: 10, contrast: 12, highlights: -24, shadows: 12, temp: 12, tint: 2, saturation: 2, vibrance: 6,
+      hsl: { yellow: [-10, 4, 8], orange: [2, 8, 6], red: [6, 6, 0], blue: [-12, 8, -6], green: [-8, -14, 0] },
+      splitShadowHue: 218, splitShadowAmt: 10, splitHighHue: 42, splitHighAmt: 16, grainAmt: 16, grainSize: 30, halAmt: 10 } },
     { id: 'cine400d', cat: 'cine', name: 'CineStill 400D', recipe: {
       exposure: 5, contrast: 2, highlights: -16, shadows: 10, fade: 7, temp: 9, tint: 2, vibrance: 8,
       hsl: { orange: [-4, 8, 6], green: [8, -14, 0], blue: [-8, -6, 0], red: [2, 6, 0] },
