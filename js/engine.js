@@ -152,7 +152,12 @@
       if (source) this._upload(this.mask, source);
     }
 
+    /** Hệ thống đã thu hồi bộ vẽ (iPhone làm vậy khi thiếu bộ nhớ hoặc để lâu). Khi đó mọi lệnh vẽ đều im lặng ra hình trống: phải dựng bộ mới trên canvas mới. */
+    get lost() { return this.gl.isContextLost(); }
+    _alive() { if (this.lost) throw new Error('bộ vẽ bị hệ thống thu hồi'); }
+
     _setOutput(w, h) {
+      this._alive();
       if (this.outW === w && this.outH === h && this.canvas.width === w && this.canvas.height === h) return;
       this.canvas.width = w;
       this.canvas.height = h;
@@ -391,6 +396,7 @@
     /** Lấy ảnh vừa vẽ. Gọi ngay sau render(). */
     toBlob(type, quality) {
       return new Promise((resolve, reject) => {
+        this._alive(); // đừng lưu hình trống
         this.canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Không tạo được file ảnh.'))), type, quality);
       });
     }

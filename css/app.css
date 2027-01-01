@@ -382,7 +382,8 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
 body:not(.has-image) #stage { align-content: center; }
 #emptyShoot { margin: 0 0 12px; }
 .has-image #emptyShoot { display: none; }
-#shoot { display: none; position: relative; z-index: 20; grid-area: 2 / 1 / 4 / 3; min-width: 0; min-height: 0; flex-direction: column; background: #131416; color: #f2f1ed; touch-action: manipulation; }
+#shoot { display: none; position: relative; z-index: 20; grid-area: 2 / 1 / 4 / 3; min-width: 0; min-height: 0; flex-direction: column; background: #131416; color: #f2f1ed; touch-action: pan-x pan-y; }
+#shoot.zoomed, #shoot.zoomed .shView { touch-action: manipulation; }
 #shoot [hidden] { display: none !important; }
 .mode-shoot { background: #131416; } .mode-shoot #shoot { display: flex; } .mode-shoot .lcd { z-index: 40; }
 #shoot :focus-visible { outline-color: #ffb59c; }

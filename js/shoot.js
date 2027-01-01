@@ -45,6 +45,17 @@
   S.nextSide = (side, ms) => (ms > 45 ? SIDES[Math.min(SIDES.length - 1, SIDES.indexOf(side) + 1)] : side);
   /** Camera im lặng quiet ms thì làm gì: '' chờ, 'play' cho video chạy lại, 'open' mở lại camera, 'give' thôi vì vừa mở lại nhiều lần mà không được. */
   S.rescue = (quiet, paused, tries) => (quiet >= 1500 ? (tries < 3 ? 'open' : 'give') : paused || quiet >= 700 ? 'play' : '');
+  /** Ảnh tĩnh có thể lấy góc rộng hơn khung hình video. view(src, zoom, dx, dy): hình nhỏ của 'still' hay 'video' khi phóng zoom lần, lệch dx, dy (phần của khung).
+      Trả về mức phóng để ảnh tĩnh khớp lúc ngắm; 0 khi ảnh tĩnh hẹp hơn, không bù được. Tay rung cũng làm hai hình lệch nhau, nên phóng phải hơn hẳn việc chỉ xê dịch. */
+  S.matchZoom = function (view) {
+    const ref = view('video', 1, 0, 0), still = view('still', 1, 0, 0), base = S.alike(still, ref);
+    if (base === null || base > 0.97) return 1;
+    let moved = base;
+    for (let y = -4; y <= 4; y++) for (let x = -4; x <= 4; x++) moved = Math.max(moved, S.alike(view('still', 1, x / 50, y / 50), ref) || 0);
+    const best = (f) => { let z = 1, top = Math.max(moved + 0.03, 0.85); for (let k = 1.04; k < 1.81; k += 0.04) { const v = f(k); if (v !== null && v > top) { top = v; z = k; } } return { z, top }; };
+    const wide = best((k) => S.alike(view('still', k, 0, 0), ref)), tight = best((k) => S.alike(still, view('video', k, 0, 0)));
+    return tight.z > 1 && tight.top > wide.top ? 0 : wide.z;
+  };
   S.explain = function (e) {
     switch (e && e.name) {
       case 'NotAllowedError': case 'SecurityError': return 'Chưa có quyền dùng camera. Trong Safari, bấm nút bên trái ô địa chỉ, mở cài đặt trang web, đặt Camera thành Cho phép rồi tải lại trang. Hoặc dùng Camera gốc.';
@@ -57,24 +68,35 @@
 
   /* ---------- Cuộn phim cất trong IndexedDB ---------- */
   function openRoll() {
-    let db = null;
-    const ready = new Promise((ok, no) => {
-      const q = indexedDB.open('filmlab', 1);
-      q.onupgradeneeded = () => q.result.createObjectStore('roll', { keyPath: 'id' });
-      q.onsuccess = () => { db = q.result; ok(); };
-      q.onerror = () => no(q.error);
-      q.onblocked = () => no(new Error('đang mở ở tab khác'));
-    });
-    ready.catch(() => {});
-    const run = async (mode, f) => {
-      await ready;
+    let ready = null;
+    const open = () => {
+      const mine = new Promise((ok, no) => {
+        const q = indexedDB.open('filmlab', 1);
+        q.onupgradeneeded = () => q.result.createObjectStore('roll', { keyPath: 'id' });
+        q.onsuccess = () => { q.result.onclose = () => { if (ready === mine) ready = null; }; ok(q.result); };
+        q.onerror = () => no(q.error);
+        q.onblocked = () => no(new Error('đang mở ở tab khác'));
+      });
+      mine.catch(() => { if (ready === mine) ready = null; });
+      return mine;
+    };
+    const once = async (mode, f) => {
+      const db = await (ready || (ready = open()));
       return new Promise((ok, no) => {
         const t = db.transaction('roll', mode), q = f(t.objectStore('roll'));
         t.oncomplete = () => ok(q.result);
         t.onerror = t.onabort = () => no(t.error || new Error('không ghi được'));
       });
     };
-    return { all: () => run('readonly', (s) => s.getAll()), put: (x) => run('readwrite', (s) => s.put(x)), del: (id) => run('readwrite', (s) => s.delete(id)) };
+    /** iPhone có lúc cắt kết nối tới kho khi trang nằm nền: mở lại rồi thử thêm một lần. */
+    const run = async (mode, f) => {
+      try { return await once(mode, f); } catch (e) {
+        if (!['InvalidStateError', 'UnknownError', 'AbortError'].includes(e.name)) throw e;
+        ready = null;
+        return once(mode, f);
+      }
+    };
+    return { get: (id) => run('readonly', (s) => s.get(id)), all: () => run('readonly', (s) => s.getAll()), put: (x) => run('readwrite', (s) => s.put(x)), del: (id) => run('readwrite', (s) => s.delete(id)) };
   }
 
   const ICON = {
@@ -87,7 +109,7 @@
     down: '<path d="m6 9 6 6 6-6"/>',
   };
   const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
-  const PREF = 'filmlab.shoot', WARM = 45000; // giữ camera chờ sẵn khi xem cuộn
+  const PREF = 'filmlab.shoot', SHARED = 'filmlab.shared', WARM = 120000; // giữ camera chờ sẵn khi xem cuộn
   const FLASH = { off: 'Tắt', auto: 'Tự động', on: 'Bật' };
   const num = (z) => String(Math.round(z * 10) / 10).replace('.', ',');
 
@@ -111,10 +133,10 @@
     const vis = (n, on) => { n.style.display = on ? '' : 'none'; };
 
     /* ----- Màn ngắm ----- */
-    const canvas = makeCanvas(3, 4), feed = makeCanvas(3, 4), tiny = makeCanvas(64, 64), video = el('video', { playsinline: '', muted: '', 'aria-hidden': 'true' });
-    video.muted = true;
-    canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'Khung ngắm');
+    const newCanvas = () => { const c = makeCanvas(3, 4); c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'Khung ngắm'); return c; };
+    const newVideo = () => { const v = el('video', { playsinline: '', muted: '', 'aria-hidden': 'true' }); v.muted = true; return v; };
+    let canvas = newCanvas(), video = newVideo();
+    const feed = makeCanvas(3, 4), tiny = makeCanvas(64, 64);
     const lines = el('div', { class: 'shGrid', 'aria-hidden': 'true' }), safe = el('div', { class: 'shSafe', 'aria-hidden': 'true' }), blink = el('div', { class: 'shBlink', 'aria-hidden': 'true' });
     const zoomBar = el('div', { class: 'shZoom', role: 'group', 'aria-label': 'Thu phóng, kéo ngang để chỉnh' }), dial = el('div', { class: 'shDial', 'aria-hidden': 'true' });
     const flipBtn = icon('flip', 'Đổi camera trước, sau', () => { if (cam.locked) return; pref.front = !pref.front; keep(); start(); }, 'round shFlip');
@@ -122,7 +144,7 @@
     const tip = el('button', { class: 'shChip shTip', onclick: () => { if (tip.cam) setCam(tip.cam); hideTip(); } });
     const finder = el('div', { class: 'shFinder' }, [canvas, lines, safe, blink]);
     const count = el('div', { class: 'shCount', 'aria-live': 'assertive' });
-    const why = el('p'), open = text('Mở camera', () => start(), 'primary');
+    const why = el('p'), open = text('Mở camera', () => { cam.redraws = []; start(); }, 'primary');
     const cover = el('div', { class: 'shCover' }, [why, open]);
     const over = el('div', { class: 'shOver' }, [tip, mirrorBtn, dial, zoomBar, flipBtn]);
     const specText = el('pre'), spec = el('div', { class: 'shSpec', hidden: '' }, [specText, el('div', { class: 'btnRow' }, [text('Sao chép', async () => {
@@ -140,7 +162,7 @@
     const top = el('div', { class: 'shTop' }, [closeBtn, flashBtn, timerBtn, aspectBtn, moreBtn]);
     const toggle = (label, sub, key, after) => { const b = el('button', { class: 'shRow', role: 'switch', onclick: () => { pref[key] = !pref[key]; keep(); if (after) after(); sync(); } }, [el('span', {}, [el('b', { text: label }), el('small', { text: sub })]), el('i')]); b.key = key; return b; };
     const pick = el('input', { type: 'file', accept: 'image/jpeg', capture: 'environment', hidden: '' });
-    const wake = () => { if (cam.resume && state.tab === 'shoot' && roll.hidden && !active()) start(); };
+    const wake = (again) => { if (cam.resume && state.tab === 'shoot' && roll.hidden && !active()) start(again === true); };
     pick.addEventListener('change', () => { const f = pick.files[0]; pick.value = ''; if (f) add({ file: f, aspect: null, via: 'camera gốc' }); wake(); });
     pick.addEventListener('cancel', wake);
     const rowsOf = [toggle('Ảnh nét tối đa', 'Lấy đủ cảm biến, mỗi tấm chờ lâu hơn', 'full', () => { cam.fails = 0; }), toggle('Lưới', 'Chia ba khung ngắm', 'grid'), toggle('Dấu ngày', 'In ngày nếu máy đang chọn có', 'date', () => { look = null; })];
@@ -159,7 +181,7 @@
     const RVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
     const cam = { stream: null, token: 0, side: SIDES[0], loop: 0, opening: false, paused: false, resume: false, warm: 0, direct: true, checks: 0, rvfc: RVFC,
       caps: {}, zoom: 1, sent: 1, zbusy: false, torch: false, locked: false, counting: false, cancel: false, queued: false, fails: 0, lastTap: 0, scene: null, last: '', ms: {}, stat: { n: 0, miss: 0, t: 0, frames: 0 },
-      fresh: 0, shown: -1, pix: '', checkedAt: 0, stuck: false, slow: false, rescues: [], log: [] }; // fresh: lần cuối chắc chắn có hình mới
+      hw: 1, redraws: [], fresh: 0, shown: -1, pix: '', checkedAt: 0, stuck: false, slow: false, rescues: [], log: [] }; // fresh: lần cuối chắc chắn có hình mới
     const active = () => !!cam.stream || cam.opening; // đang chờ mở cũng tính, để rời tab lúc đó thì camera không chạy ngầm
     let engine = null, look = null, stampKey = '', stamp = null, dog = 0;
 
@@ -186,33 +208,55 @@
       cam.opening = cam.paused = cam.torch = cam.queued = cam.stuck = cam.slow = false;
       clearTimeout(cam.warm); clearInterval(dog);
       if (cam.stream) for (const t of cam.stream.getTracks()) { t.onended = null; t.stop(); }
-      cam.stream = null; line = Promise.resolve();
+      cam.stream = null; line = Promise.resolve(); letGo();
       video.srcObject = null;
       sync();
     }
     const track = () => (cam.stream ? cam.stream.getVideoTracks()[0] : null);
     const SIZE = { width: { ideal: 1920 }, height: { ideal: 1440 } };
-    async function start() {
+    /** Bộ vẽ của khung ngắm; bị hệ thống thu hồi thì dựng bộ mới trên canvas mới. */
+    function ready() {
+      if (engine && !engine.lost) return;
+      if (engine) {
+        const now = performance.now();
+        cam.redraws = cam.redraws.filter((t) => now - t < 30000);
+        if (cam.redraws.length >= 3) throw new Error('máy đang thiếu bộ nhớ đồ họa. Hãy đóng bớt tab rồi tải lại trang');
+        cam.redraws.push(now);
+        note('bộ vẽ bị thu hồi, đã dựng lại');
+        engine = null;
+      }
+      const c = newCanvas(); // canvas cũ giữ mãi bộ vẽ đã hỏng
+      engine = new FL.Engine(c, { live: true });
+      canvas.replaceWith(c); canvas = c;
+      stampKey = ''; cam.direct = true; cam.checks = 0;
+    }
+    /** again: lần thử lại tự động, sau đó thôi. */
+    async function start(again) {
       stop();
+      if (!again) cam.keep = 1;
       const token = cam.token, t0 = performance.now();
       cam.opening = true; cam.resume = cam.noZoom = false; cam.rvfc = RVFC;
       why.textContent = 'Đang mở camera…';
-      setTimeout(() => { if (token === cam.token && cam.opening) { cam.slow = true; sync(); } }, 8000); // mở quá lâu: cho bấm mở lại
+      setTimeout(() => { if (token === cam.token && cam.opening) { cam.slow = true; why.textContent = 'Đang chờ camera. Nếu Safari đang hỏi quyền, hãy bấm Cho phép.'; sync(); } }, 3000); // mở quá lâu: cho bấm mở lại
       sync();
       try {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error(), { name: 'NoApi' });
         const asked = navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: pref.front ? 'user' : 'environment' }, ...SIZE } });
         asked.catch(() => {}); // lỗi được xử lý ở dưới
-        if (!engine) { // dựng bộ vẽ trong lúc chờ camera; không dựng được thì phải tắt camera vừa xin
-          try { engine = new FL.Engine(canvas, { live: true }); } catch (e) { asked.then((s) => s.getTracks().forEach((t) => t.stop()), () => {}); throw e; }
+        { // dựng bộ vẽ trong lúc chờ camera; không dựng được thì phải tắt camera vừa xin
+          try { ready(); } catch (e) { asked.then((s) => s.getTracks().forEach((t) => t.stop()), () => {}); throw e; }
         }
         const stream = await asked;
         if (token !== cam.token) { for (const t of stream.getTracks()) t.stop(); return; } // đã rời tab trong lúc chờ cho phép
         cam.stream = stream;
         const t = track();
-        t.onended = () => { stop(); why.textContent = 'Camera đã bị ngắt. Bấm để mở lại.'; };
+        t.onended = () => { stop(); cam.resume = true; why.textContent = 'Camera đã bị ngắt. Bấm để mở lại.'; };
         cam.caps = (t.getCapabilities && t.getCapabilities()) || {};
-        cam.zoom = cam.sent = 1;
+        cam.zoom = cam.sent = cam.hw = 1;
+        const real = t.getSettings ? t.getSettings().zoom : 1;
+        if (nativeZoom() && real > 0 && Math.abs(real - 1) > 0.01) cam.sent = cam.hw = real; // ống kính còn giữ mức phóng cũ: gửi lại 1
+        const v = newVideo(); // thẻ video mới cho mỗi lần mở: Safari từng vẽ sai cỡ khi thay luồng trên thẻ cũ
+        video.replaceWith(v); video = v;
         video.srcObject = stream;
         await inTime(video.play(), 5000);
         if (token !== cam.token) return;
@@ -220,22 +264,27 @@
         Object.assign(cam, { side: SIDES[0], checks: 0, scene: null, fresh: performance.now(), checkedAt: performance.now(), shown: -1, pix: '', stat: { n: 0, miss: 0, t: 0, frames: 0 } });
         cam.ms.open = Math.round(performance.now() - t0);
         drawZoom(); sync(); run(); listen(token);
+        if (cam.keep !== 1) { setZoom(cam.keep); cam.keep = 1; } else if (nativeZoom() && cam.sent !== cam.zoom) sendZoom();
         dog = setInterval(watch, 400);
       } catch (e) {
         if (token !== cam.token) return;
         stop();
+        cam.resume = e.name !== 'NotAllowedError'; // lần sau quay lại trang thì thử mở lại
         why.textContent = S.explain(e);
         sync();
+        const off = cam.token;
+        if (!again && (e.name === 'NotReadableError' || e.name === 'AbortError')) setTimeout(() => { if (off === cam.token && !document.hidden) wake(true); }, 1000);
       }
     }
 
     /* ----- Vẽ khung ngắm ----- */
     const mirrored = () => pref.front && pref.mirror;
-    const digital = () => (nativeZoom() ? 1 : cam.zoom); // không có zoom của máy thì cắt hình
+    const digital = () => (nativeZoom() ? 1 : Math.max(1, cam.zoom / cam.hw)); // không có zoom của máy thì cắt hình
     /** Một hình: cắt theo tỉ lệ, lật nếu soi gương, áp màu. */
     function frame() {
       const vw = video.videoWidth, vh = video.videoHeight;
       if (!vw || !vh || document.hidden) return false;
+      ready();
       const c = S.crop(vw, vh, pref.aspect, digital()), [w, h] = S.fit(c.w * vw, c.h * vh, cam.side), flip = mirrored();
       if (finder.w !== w || finder.h !== h) { finder.w = w; finder.h = h; finder.style.aspectRatio = `${w} / ${h}`; view.style.setProperty('--r', w / h); }
       if (cam.direct) {
@@ -332,7 +381,7 @@
       const todo = S.rescue(now - cam.fresh, video.paused, cam.rescues.length);
       if (todo === 'play') { if (video.paused) video.play().catch(() => {}); }
       else if (todo === 'open') reopen('đứng hình');
-      else if (todo === 'give') { note('đứng hình, thôi mở lại'); stop(); why.textContent = 'Camera không đưa hình nữa. Có thể ứng dụng khác đang dùng. Bấm để mở lại.'; }
+      else if (todo === 'give') { note('đứng hình, thôi mở lại'); stop(); cam.resume = true; why.textContent = 'Camera không đưa hình nữa. Có thể ứng dụng khác đang dùng. Bấm để mở lại.'; }
       else if (now - (cam.sceneAt || 0) > 1400) { cam.sceneAt = now; readScene(); }
     }
     /** Ghi lại để xem trong Thông số: camera đứng lúc nào, trong tình trạng gì. */
@@ -346,9 +395,9 @@
       if (cam.paused || !roll.hidden) { stop(); cam.resume = true; return; } // đang xem cuộn: đóng cuộn mới mở lại
       cam.rescues.push(performance.now());
       const z = cam.zoom, counting = cam.counting, job = start(), token = cam.token;
+      cam.keep = z; // start() đặt lại mức này khi camera chạy, kể cả ở lần thử sau
       await job;
       if (token !== cam.token || !cam.stream) return;
-      if (z !== 1) setZoom(z);
       if (counting) status('Camera vừa tự mở lại. Hãy bấm chụp lần nữa.', true);
     }
 
@@ -376,7 +425,7 @@
 
     /* ----- Zoom ----- */
     const nativeZoom = () => !!cam.caps.zoom && cam.caps.zoom.max > cam.caps.zoom.min && !cam.noZoom;
-    const range = () => (nativeZoom() ? [cam.caps.zoom.min, Math.min(cam.caps.zoom.max, 10)] : [1, 4]);
+    const range = () => (nativeZoom() ? [cam.caps.zoom.min, Math.min(cam.caps.zoom.max, 10)] : [cam.hw, cam.hw * 4]);
     function setZoom(z) {
       const [lo, hi] = range();
       cam.zoom = Math.min(hi, Math.max(lo, z));
@@ -389,7 +438,7 @@
       cam.zbusy = true;
       const token = cam.token;
       try {
-        while (cam.stream && token === cam.token && cam.sent !== cam.zoom && !cam.locked) { const z = cam.zoom; await tune(z, cam.torch); if (token === cam.token) cam.sent = z; }
+        while (cam.stream && token === cam.token && cam.sent !== cam.zoom && !cam.locked) { const z = cam.zoom; await tune(z, cam.torch); if (token === cam.token) cam.sent = cam.hw = z; }
       } catch (e) { if (token === cam.token && e.late) cam.sent = NaN; // chưa biết máy đã nhận chưa: lần sau gửi lại
         else if (token === cam.token) { cam.noZoom = true; const [lo, hi] = range(); cam.zoom = Math.min(hi, Math.max(lo, cam.zoom)); drawZoom(); } } finally { cam.zbusy = false; }
       if (token !== cam.token && cam.stream && !cam.opening && nativeZoom() && cam.sent !== cam.zoom) sendZoom(); // camera đã mở lại trong lúc chờ
@@ -413,6 +462,7 @@
       for (const b of all) { const me = b === on; b.setAttribute('aria-pressed', String(me)); b.textContent = me ? `${num(cam.zoom)}×` : num(b.z); b.setAttribute('aria-label', `Phóng ${num(b.z)} lần`); }
       dial.style.setProperty('--at', `${-Math.log2(cam.zoom) * 90}px`);
     }
+    let letGo = () => {};
     { // kéo ngang trên thanh zoom: như vặn ống kính
       let from = null;
       zoomBar.addEventListener('pointerdown', (e) => { from = { x: e.clientX, z: cam.zoom }; zoomBar.moved = false; });
@@ -428,17 +478,20 @@
       // hai ngón trên khung ngắm: phóng. Một ngón vuốt ngang: đổi máy
       const fingers = new Map();
       let pinch = null, swipe = null;
+      letGo = () => { fingers.clear(); pinch = swipe = from = null; dial.classList.remove('on'); }; // có lúc iPhone không báo nhấc ngón
       const gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
       view.addEventListener('pointerdown', (e) => {
         if (e.target.closest('button, .shZoom, .shSpec')) return;
         if (!menu.hidden || !sheet.hidden) { menu.hidden = sheet.hidden = true; sync(); return; }
         fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (fingers.size === 2) { pinch = { d: gap(), z: cam.zoom }; swipe = null; dial.classList.add('on'); } else swipe = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+        if (fingers.size === 2) { pinch = { d: gap(), z: cam.zoom, on: false }; swipe = null; } else swipe = { x: e.clientX, y: e.clientY, t: e.timeStamp };
       });
       view.addEventListener('pointermove', (e) => {
         if (!fingers.has(e.pointerId)) return;
         fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (pinch && fingers.size === 2) setZoom(pinch.z * gap() / pinch.d);
+        if (!pinch || fingers.size !== 2 || cam.locked || !cam.stream) return;
+        if (!pinch.on) { if (Math.abs(gap() - pinch.d) < 12) return; pinch = { d: gap(), z: cam.zoom, on: true }; dial.classList.add('on'); } // chạm nhầm hai ngón thì chưa phóng
+        setZoom(pinch.z * gap() / pinch.d);
       });
       const up = (e) => {
         if (!fingers.delete(e.pointerId)) return;
@@ -479,7 +532,7 @@
     function grab() {
       if (!cam.stream || !video.videoWidth) throw new Error('camera đã tắt');
       const c = makeCanvas(video.videoWidth, video.videoHeight);
-      c.getContext('2d', { alpha: false }).drawImage(video, 0, 0);
+      c.getContext('2d', { alpha: false }).drawImage(video, 0, 0, c.width, c.height);
       return c;
     }
     /** Ảnh tĩnh đủ cảm biến. Phải nói rõ kích thước, nếu không Safari trả về cỡ nhỏ nhất. */
@@ -493,6 +546,16 @@
       const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' }), c = makeCanvas(bmp.width, bmp.height);
       c.getContext('2d').drawImage(bmp, 0, 0);
       return jpeg(c);
+    }
+    /** Mức phóng để ảnh tĩnh đúng bằng góc nhìn lúc ngắm; 0: dùng khung hình video thì hơn. */
+    async function sameView(raw, blob, aspect) {
+      const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      try {
+        if ((bmp.width > bmp.height) !== (raw.width > raw.height)) return 0;
+        const small = (src) => { const [w, h] = S.fit(src.width, src.height, 384), c = makeCanvas(w, h); c.getContext('2d').drawImage(src, 0, 0, w, h); return c; };
+        const src = { still: small(bmp), video: small(raw) }, c = makeCanvas(32, 32), x = c.getContext('2d', { willReadFrequently: true });
+        return S.matchZoom((name, z, dx, dy) => { const s = src[name], k = S.crop(s.width, s.height, aspect, z); x.fillRect(0, 0, 32, 32); x.drawImage(s, (k.x + dx) * s.width, (k.y + dy) * s.height, k.w * s.width, k.h * s.height, 0, 0, 32, 32); return x.getImageData(0, 0, 32, 32).data; });
+      } finally { bmp.close(); }
     }
     /** Hình nhỏ đúng như đang ngắm, để cuộn có ảnh ngay. Phải vẽ và chép trong cùng một nhịp. */
     function quick() {
@@ -554,7 +617,11 @@
       // nút chụp đã mở lại; phần dưới chạy tiếp phía sau
       if (raw || blob) {
         const item = place(how);
-        try { item.file = blob || await jpeg(raw); if (items.includes(item)) await store1(item); } catch (e) { drop(item); status(`Chưa giữ được ảnh: ${e.message}`, true); sync(); }
+        try {
+          const z = blob && raw ? await sameView(raw, blob, how.aspect).catch(() => 1) : 1;
+          if (!z) { blob = null; item.via = 'khung hình'; } else item.zoom *= z;
+          item.file = blob || await jpeg(raw); raw = null;
+          if (items.includes(item)) await store1(item); } catch (e) { drop(item); status(`Chưa giữ được ảnh: ${e.message}`, true); sync(); }
       }
       if (cam.queued) { cam.queued = false; if (!gone()) take(); }
     }
@@ -563,7 +630,31 @@
     let items = [], sel = null, big = null, lastId = 0, busy = false, devTimer = 0;
     const urls = new Map();
     const store = root.indexedDB ? openRoll() : null;
-    const save = async (x) => { if (!store) throw new Error('trình duyệt không có chỗ cất'); const { failed, lost, ...rec } = x; await store.put(rec); };
+    const copy = async (b) => new Blob([await b.arrayBuffer()], { type: b.type });
+    /** Ảnh đọc từ kho chỉ là lối dẫn tới file; Safari xoá file đó khi ghi đè lên tấm ấy, nên phải chép vào bộ nhớ trước. */
+    async function hold(x) {
+      if (!x.disk) return;
+      const { file } = x, out = x.out || (x.prev && x.prev.out);
+      let rec = null;
+      const read = async (b, key) => { try { return await copy(b); } catch (e) { rec = rec || await store.get(x.id); if (!rec || !rec[key]) throw e; return copy(rec[key]); } };
+      const a = await read(file, 'file'), b = out ? await read(out, 'out') : null;
+      x.file = a;
+      if (b && x.out === out) { dropUrl(x); x.out = b; }
+      if (b && x.prev && x.prev.out === out) x.prev.out = b;
+      x.disk = false;
+    }
+    /** Đã chia sẻ hay chưa ghi riêng ngoài kho ảnh: khỏi phải chép và ghi lại cả tấm chỉ vì một dấu. */
+    const marks = () => { try { return new Set(JSON.parse(localStorage.getItem(SHARED)) || []); } catch (e) { return new Set(); } };
+    const mark = (list, on) => { const m = marks(); for (const x of list) { if (on) m.add(x.id); else m.delete(x.id); } try { localStorage.setItem(SHARED, JSON.stringify([...m])); } catch (e) { /* chế độ riêng tư: lần sau hiện lại là chưa lưu */ } };
+    let writes = Promise.resolve(); // ghi lần lượt, để tấm này không bị xoá file lúc đang chép
+    const inLine = (job) => { const p = writes.then(job); writes = p.catch(() => {}); return p; };
+    const save = (x) => inLine(async () => {
+      if (!store) throw new Error('trình duyệt không có chỗ cất');
+      await hold(x);
+      if (!items.includes(x)) return; // vừa bị xoá
+      const { failed, lost, disk, prev, ...rec } = x;
+      await store.put(prev ? { ...rec, ...prev } : rec); // đang đổi máy dở thì cất bản cũ còn tốt
+    });
     function place(how) {
       const time = Date.now();
       lastId = Math.max(time, lastId + 1);
@@ -574,7 +665,11 @@
     }
     /** Cất bản gốc trước, rồi mới áp màu. */
     async function store1(item) {
-      try { await save(item); } catch (e) {
+      try {
+        await save(item);
+        delete item.lost;
+        for (const x of items) if (x.lost && x.file) save(x).then(() => { delete x.lost; }, () => {}); // kho đã ghi lại được: cất bù
+      } catch (e) {
         item.lost = true;
         status(`Không cất được vào cuộn (${e.message}). Hãy lưu tấm này trước khi đóng trang.`, true);
       }
@@ -608,6 +703,7 @@
           while (state.busy) await wait(200); // đang xuất ở tab khác
           const t0 = performance.now(), used = item.cam;
           try {
+            if (item.disk) await inLine(() => hold(item));
             const img = await imageOf(item, true);
             let thumb = '', size = '';
             const r = await app.renderFull(img, 'jpg', 0.92, { bmp: img.bmp, peek: (cv) => {
@@ -619,12 +715,17 @@
             if (item.cam !== used) continue; // vừa đổi máy trong lúc áp màu
             dropUrl(item);
             Object.assign(item, { out: r.blob, w: img.w, h: img.h, thumb });
+            delete item.prev; delete item.tries;
             cam.ms.develop = Math.round(performance.now() - t0);
             cam.last = `${img.w} × ${img.h} (${item.via}), lưu ra ${size}`;
             if (items.includes(item) && !item.lost) await save(item).catch(() => { item.lost = true; status('Hết chỗ cất trong trình duyệt. Hãy lưu ảnh rồi xoá bớt cuộn.', true); });
           } catch (e) {
-            item.failed = true;
-            status(`Chưa áp màu được một tấm: ${e.message}. Bản gốc vẫn còn, bấm Chỉnh để mở.`, true);
+            if (item.cam !== used || !items.includes(item)) continue;
+            item.tries = (item.tries || 0) + 1;
+            if (item.tries < 3) { await wait(400); continue; } // thường là thiếu bộ nhớ nhất thời
+            delete item.tries;
+            if (item.prev) { Object.assign(item, item.prev); delete item.prev; if (item.shared) mark([item], true); status(`Chưa đổi được máy: ${e.message}. Ảnh vẫn giữ như cũ, hãy thử lại.`, true); }
+            else { item.failed = true; status(`Chưa áp màu được một tấm: ${e.message}. Bản gốc vẫn còn, bấm Đổi máy để thử lại.`, true); }
           }
           sync();
           await wait(30);
@@ -655,6 +756,7 @@
       });
     }
     function showRoll(on) {
+      letGo();
       roll.hidden = !on;
       if (big) dropUrl(big);
       sel = big = null; menu.hidden = sheet.hidden = true;
@@ -669,20 +771,24 @@
     }
     async function edit() {
       const item = big;
-      if (!item || !item.file) return;
+      if (!item || !item.file || editBtn.disabled) return;
+      editBtn.disabled = true;
       try {
+        if (item.disk) await inLine(() => hold(item));
         const img = await imageOf(item);
+        if (big !== item || state.tab !== 'shoot') { URL.revokeObjectURL(img.url); return; } // đã bỏ đi chỗ khác trong lúc chờ
         showRoll(true); roll.hidden = true;
         await app.openImage(img);
-      } catch (e) { status(`Không mở được ảnh: ${e.message}`, true); }
+      } catch (e) { status(`Không mở được ảnh: ${e.message}`, true); } finally { editBtn.disabled = false; }
     }
     async function remove() {
       const list = S.targets(items, sel, big), left = list.filter((x) => !x.shared).length;
       if (!list.length || !confirm(`Xoá ${list.length} ảnh khỏi cuộn?${left ? ` ${left} ảnh chưa lưu vào thư viện.` : ''} Không lấy lại được.`)) return;
       for (const x of list) {
-        try { if (store) await store.del(x.id); } catch (e) { if (!x.lost) { status(`Không xoá được: ${e.message}`, true); break; } } // kể cả tấm cất thiếu: bản gốc có thể đã nằm trong kho
+        try { if (store) await inLine(() => store.del(x.id)); } catch (e) { if (!x.lost) { status(`Không xoá được: ${e.message}`, true); break; } } // kể cả tấm cất thiếu: bản gốc có thể đã nằm trong kho
         dropUrl(x);
         drop(x);
+        mark([x], false);
       }
       big = null; sel = null;
       sync();
@@ -698,7 +804,8 @@
           return;
         }
       } else files.forEach((f, i) => setTimeout(() => app.download(f, f.name), i * 400));
-      for (const x of list) { x.shared = true; if (!x.lost) save(x).catch(() => {}); }
+      for (const x of list) x.shared = true;
+      mark(list, true);
       sel = null;
       status(`Đã chia sẻ ${list.length} ảnh. Ảnh vẫn còn trong cuộn tới khi bạn xoá.`);
       sync();
@@ -707,8 +814,10 @@
     function refilm(item, id) {
       if (item.cam === id && item.out) return;
       dropUrl(item);
+      if (item.out) item.prev = { cam: item.cam, out: item.out, thumb: item.thumb, shared: item.shared }; // giữ bản cũ tới khi bản mới xong
       Object.assign(item, { cam: id, out: null, shared: false });
-      delete item.failed;
+      mark([item], false);
+      delete item.failed; delete item.tries;
       sync();
       develop();
     }
@@ -747,6 +856,7 @@
     async function sampleOf(item) {
       const side = 168, c = makeCanvas(side, side);
       if (item) {
+        if (item.disk) await inLine(() => hold(item));
         const bmp = await createImageBitmap(item.file, { imageOrientation: 'from-image' }), m = Math.min(bmp.width, bmp.height), x = c.getContext('2d');
         if (item.mirror) x.setTransform(-1, 0, 0, 1, side, 0);
         x.drawImage(bmp, (bmp.width - m) / 2, (bmp.height - m) / 2, m, m, 0, 0, side, side);
@@ -814,12 +924,17 @@
       if (!roll.hidden) drawRoll();
     }
 
+    for (const k of ['gesturestart', 'gesturechange']) box.addEventListener(k, (e) => { if (!box.classList.contains('zoomed')) e.preventDefault(); }); // Safari: đừng phóng cả trang
+    const pageZoom = () => box.classList.toggle('zoomed', !!root.visualViewport && root.visualViewport.scale > 1.01); // vào đây khi trang đang phóng sẵn: phải cho thu lại
+    if (root.visualViewport) root.visualViewport.addEventListener('resize', pageZoom);
     box.append(top, view, strip, keys, menu, roll, sheet, video, white);
     document.addEventListener('visibilitychange', () => {
       if (state.tab !== 'shoot') return;
       if (document.hidden) { if (active()) { cam.resume = true; stop(); } } else wake();
     });
     if (store) store.all().then((old) => {
+      const m = marks();
+      for (const x of old) { x.disk = true; x.shared = x.shared || m.has(x.id); }
       items = [...old.filter((x) => !items.some((y) => y.id === x.id)), ...items].sort((a, b) => a.id - b.id);
       lastId = items.length ? items[items.length - 1].id : 0;
       sync();

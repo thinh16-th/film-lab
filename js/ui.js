@@ -86,6 +86,20 @@
   };
   const controls = []; // {sync()}
   let engine = null;
+  /** Bộ vẽ chính; nếu bị hệ thống thu hồi thì thay canvas và dựng bộ mới. */
+  function liveEngine() {
+    if (engine.lost) {
+      const old = engine.canvas, c = old.cloneNode(false), fresh = new FL.Engine(c);
+      fresh.maxSize = Math.min(fresh.maxSize, engine.maxSize);
+      old.replaceWith(c);
+      engine = fresh;
+      watchLost();
+    }
+    return engine;
+  }
+  const heal = () => { if (engine && engine.lost && !document.hidden) rebuild(); };
+  const watchLost = () => engine.canvas.addEventListener('webglcontextlost', () => setTimeout(heal, 300));
+  document.addEventListener('visibilitychange', heal);
   let collage = null;
   let shoot = null;
   /** Tab tự vẽ vùng xem riêng (Ghép), hoặc null. */
@@ -247,7 +261,7 @@
       // xem ảnh gốc: bỏ cả nét cọ, make up, tóc và kéo bóp; giữ xoay và crop để so đúng chỗ
       const shown = state.original ? { ...img, strokes: [], pieces: [], warp: null, subject: null, sel: null } : img;
       const st = buildStage(shown, state.src, { cropFull: state.tool === 'crop', cache: !state.original });
-      engine.setImage(st.content);
+      liveEngine().setImage(st.content);
       engine.setMask(st.mask);
       state.m = st.m;
       scheduleRender();
@@ -265,6 +279,7 @@
       const img = curImg();
       if (state.busy || !img || !state.src || own()) return;
       const styled = img.recipe.frameStyle !== 'none';
+      if (engine.lost) { rebuild(); if (engine.lost) return; }
       engine.render(img.recipe, {
         original: state.original,
         noFrame: !bare() || styled,
@@ -743,11 +758,12 @@
     const job = jobs[state.tab], src = state.src;
     if (!src || !job || job.done === src) return;
     clearTimeout(job.timer);
-    try { if (!thumbEngine) thumbEngine = new FL.Engine(makeCanvas(1, 1)); } catch (e) { return; } // thiếu bộ nhớ GPU: vẫn chọn được, chỉ không có ảnh mẫu
+    try { if (!thumbEngine || thumbEngine.lost) thumbEngine = new FL.Engine(makeCanvas(1, 1)); } catch (e) { return; } // thiếu bộ nhớ GPU: vẫn chọn được, chỉ không có ảnh mẫu
     job.done = src;
     const from = job.source(src), queue = job.tiles().slice();
     const step = () => {
       if (job.done !== src || state.src !== src) return;
+      if (thumbEngine.lost) { job.done = null; drawThumbs(); return; }
       thumbEngine.setImage(from);
       thumbEngine.setMask(null);
       for (const t of queue.splice(0, 5)) job.paint(t, from);
@@ -961,9 +977,10 @@
   /** Ghép ảnh mẫu đang chọn với một ảnh. shot(recipe) vẽ ảnh đó ở cỡ nhỏ và đọc lại điểm ảnh. */
   function pairWith(src) {
     const small = boxed(src, 96);
-    if (!matchEngine) matchEngine = new FL.Engine(makeCanvas(1, 1));
-    const e = matchEngine;
+    if (!matchEngine || matchEngine.lost) matchEngine = new FL.Engine(makeCanvas(1, 1));
+    let e = matchEngine;
     const shot = (q) => {
+      if (e.lost) { if (matchEngine.lost) matchEngine = new FL.Engine(makeCanvas(1, 1)); e = matchEngine; }
       if (e.owner !== small) { e.setImage(small); e.owner = small; }
       e.render(q, { noFrame: true });
       const buf = new Uint8Array(e.width * e.height * 4);
@@ -2124,7 +2141,7 @@
     try {
       if (!how.alive()) return null;
       const st = buildStage(img, bmp, {});
-      engine.setImage(st.content);
+      liveEngine().setImage(st.content);
       engine.setMask(st.mask);
       engine.render(img.recipe, { noFrame: true, lens: img.lens, stamp: how.stamp ? stampOf(img) : null });
       return engine.canvas;
@@ -2206,13 +2223,14 @@
     if (ready && ready !== bmp) ready.close();
     try {
       const st = buildStage(img, bmp, {});
-      engine.setImage(st.content);
+      liveEngine().setImage(st.content);
       engine.setMask(st.mask);
       engine.render(img.recipe, { lens: img.lens, noFrame: styled, stamp: stampOf(img, true) });
       let blob;
       if (styled) {
         const c = makeCanvas(1, 1);
         drawFrame(c, img, engine.maxSize);
+        if (engine.lost) throw new Error('bộ vẽ bị hệ thống thu hồi');
         if (how && how.peek) how.peek(c);
         blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Không tạo được file ảnh.'))), MIME[ext], quality));
       } else {
@@ -2456,6 +2474,7 @@
   function init() {
     try {
       engine = new FL.Engine($('view'));
+      watchLost();
     } catch (e) {
       $('empty').replaceChildren(el('p', { class: 'big', text: 'Không khởi động được' }), el('p', { class: 'muted', text: e.message }));
       $('btnAdd').disabled = true;
@@ -2470,7 +2489,7 @@
     shoot = FL.initShoot({ $, el, state, status, makeCanvas, makeImage, freshHist, renderFull, rebuild, download,
       close: () => setTab(lastEdit),
       paintLook: (src, r) => { // vẽ thử một công thức lên ảnh nhỏ bằng bộ vẽ ảnh mẫu
-        try { if (!thumbEngine) thumbEngine = new FL.Engine(makeCanvas(1, 1)); thumbEngine.setImage(src); thumbEngine.setMask(null); thumbEngine.render(r, { noFrame: true }); return thumbEngine.canvas; } catch (e) { return null; }
+        try { if (!thumbEngine || thumbEngine.lost) thumbEngine = new FL.Engine(makeCanvas(1, 1)); thumbEngine.setImage(src); thumbEngine.setMask(null); thumbEngine.render(r, { noFrame: true }); return thumbEngine.canvas; } catch (e) { return null; }
       },
       openImage: async (img) => { state.images.push(img); renderThumbs(); setTab('camera'); await select(state.images.length - 1); } });
     if (TOUCH) engine.maxSize = Math.min(engine.maxSize, 4096); // iPhone giới hạn canvas ~16,7 triệu điểm ảnh

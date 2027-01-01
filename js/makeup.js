@@ -112,7 +112,7 @@
     }
   }
   let warper = null;
-  FL.warpCanvas = (source, f) => (warper || (warper = new Warper())).run(source, f);
+  FL.warpCanvas = (source, f) => (warper && !warper.gl.isContextLost() ? warper : (warper = new Warper())).run(source, f);
 
   /* ---------- Tô màu ---------- */
   /** Vẽ một nét màu lên ctx (ảnh sw x sh). line(ctx, stroke, sw, sh): vẽ đường nét cứng. */
