@@ -43,6 +43,8 @@
   };
   /** Mỗi hình mất quá 45 ms thì hạ cỡ khung ngắm một bậc. */
   S.nextSide = (side, ms) => (ms > 45 ? SIDES[Math.min(SIDES.length - 1, SIDES.indexOf(side) + 1)] : side);
+  /** Camera im lặng quiet ms thì làm gì: '' chờ, 'play' cho video chạy lại, 'open' mở lại camera, 'give' thôi vì vừa mở lại nhiều lần mà không được. */
+  S.rescue = (quiet, paused, tries) => (quiet >= 1500 ? (tries < 3 ? 'open' : 'give') : paused || quiet >= 700 ? 'play' : '');
   S.explain = function (e) {
     switch (e && e.name) {
       case 'NotAllowedError': case 'SecurityError': return 'Chưa có quyền dùng camera. Trong Safari, bấm nút bên trái ô địa chỉ, mở cài đặt trang web, đặt Camera thành Cho phép rồi tải lại trang. Hoặc dùng Camera gốc.';
@@ -138,10 +140,12 @@
     const top = el('div', { class: 'shTop' }, [closeBtn, flashBtn, timerBtn, aspectBtn, moreBtn]);
     const toggle = (label, sub, key, after) => { const b = el('button', { class: 'shRow', role: 'switch', onclick: () => { pref[key] = !pref[key]; keep(); if (after) after(); sync(); } }, [el('span', {}, [el('b', { text: label }), el('small', { text: sub })]), el('i')]); b.key = key; return b; };
     const pick = el('input', { type: 'file', accept: 'image/jpeg', capture: 'environment', hidden: '' });
-    pick.addEventListener('change', () => { const f = pick.files[0]; pick.value = ''; if (f) add({ file: f, aspect: null, via: 'camera gốc' }); });
-    const rowsOf = [toggle('Ảnh nét tối đa', 'Lấy đủ cảm biến, mỗi tấm chờ lâu hơn', 'full'), toggle('Lưới', 'Chia ba khung ngắm', 'grid'), toggle('Dấu ngày', 'In ngày nếu máy đang chọn có', 'date', () => { look = null; })];
+    const wake = () => { if (cam.resume && state.tab === 'shoot' && roll.hidden && !active()) start(); };
+    pick.addEventListener('change', () => { const f = pick.files[0]; pick.value = ''; if (f) add({ file: f, aspect: null, via: 'camera gốc' }); wake(); });
+    pick.addEventListener('cancel', wake);
+    const rowsOf = [toggle('Ảnh nét tối đa', 'Lấy đủ cảm biến, mỗi tấm chờ lâu hơn', 'full', () => { cam.fails = 0; }), toggle('Lưới', 'Chia ba khung ngắm', 'grid'), toggle('Dấu ngày', 'In ngày nếu máy đang chọn có', 'date', () => { look = null; })];
     const menu = el('div', { class: 'shMenu', hidden: '' }, [...rowsOf,
-      el('button', { class: 'shRow', onclick: () => { menu.hidden = true; pick.click(); } }, [el('span', {}, [el('b', { text: 'Camera gốc của máy' }), el('small', { text: 'HDR, chụp đêm; chụp xong tự áp màu' })])]),
+      el('button', { class: 'shRow', onclick: () => { menu.hidden = true; pick.click(); if (active()) { cam.resume = true; stop(); why.textContent = 'Camera tạm nghỉ trong lúc bạn dùng camera gốc.'; } } }, [el('span', {}, [el('b', { text: 'Camera gốc của máy' }), el('small', { text: 'HDR, chụp đêm; chụp xong tự áp màu' })])]),
       el('button', { class: 'shRow', onclick: () => { menu.hidden = true; spec.hidden = false; showSpec(); } }, [el('span', {}, [el('b', { text: 'Thông số camera' }), el('small', { text: 'Độ nét, tốc độ, zoom, đèn' })])]), pick]);
 
     const strip = el('div', { class: 'shCams', role: 'group', 'aria-label': 'Máy film' }, FL.CAMERAS.map((c) => { const b = el('button', { class: 'shCam', title: c.line, 'data-cam': c.id, onclick: () => setCam(c.id) }); b.innerHTML = FL.cameraSvg(c); b.append(el('span', { text: c.name })); return b; }));
@@ -152,8 +156,10 @@
     const keys = el('div', { class: 'shKeys' }, [rollBtn, shut, filmBtn]);
     const white = el('div', { class: 'shWhite', 'aria-hidden': 'true', hidden: '' });
 
-    const cam = { stream: null, token: 0, side: SIDES[0], loop: 0, opening: false, paused: false, resume: false, warm: 0, direct: true, checks: 0, rvfc: 'requestVideoFrameCallback' in HTMLVideoElement.prototype,
-      caps: {}, zoom: 1, sent: 1, zbusy: false, torch: false, locked: false, counting: false, cancel: false, queued: false, fails: 0, lastTap: 0, scene: null, last: '', ms: {}, stat: { n: 0, miss: 0, t: 0, frames: 0 }, seen: 0 };
+    const RVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+    const cam = { stream: null, token: 0, side: SIDES[0], loop: 0, opening: false, paused: false, resume: false, warm: 0, direct: true, checks: 0, rvfc: RVFC,
+      caps: {}, zoom: 1, sent: 1, zbusy: false, torch: false, locked: false, counting: false, cancel: false, queued: false, fails: 0, lastTap: 0, scene: null, last: '', ms: {}, stat: { n: 0, miss: 0, t: 0, frames: 0 },
+      fresh: 0, shown: -1, pix: '', checkedAt: 0, stuck: false, slow: false, rescues: [], log: [] }; // fresh: lần cuối chắc chắn có hình mới
     const active = () => !!cam.stream || cam.opening; // đang chờ mở cũng tính, để rời tab lúc đó thì camera không chạy ngầm
     let engine = null, look = null, stampKey = '', stamp = null, dog = 0;
 
@@ -177,10 +183,10 @@
     /* ----- Mở, tắt camera ----- */
     function stop() {
       cam.token++; cam.loop++;
-      cam.opening = cam.paused = cam.torch = cam.queued = false;
+      cam.opening = cam.paused = cam.torch = cam.queued = cam.stuck = cam.slow = false;
       clearTimeout(cam.warm); clearInterval(dog);
       if (cam.stream) for (const t of cam.stream.getTracks()) { t.onended = null; t.stop(); }
-      cam.stream = null;
+      cam.stream = null; line = Promise.resolve();
       video.srcObject = null;
       sync();
     }
@@ -189,8 +195,9 @@
     async function start() {
       stop();
       const token = cam.token, t0 = performance.now();
-      cam.opening = true; cam.resume = false; cam.fails = 0;
+      cam.opening = true; cam.resume = cam.noZoom = false; cam.rvfc = RVFC;
       why.textContent = 'Đang mở camera…';
+      setTimeout(() => { if (token === cam.token && cam.opening) { cam.slow = true; sync(); } }, 8000); // mở quá lâu: cho bấm mở lại
       sync();
       try {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error(), { name: 'NoApi' });
@@ -207,12 +214,12 @@
         cam.caps = (t.getCapabilities && t.getCapabilities()) || {};
         cam.zoom = cam.sent = 1;
         video.srcObject = stream;
-        await video.play();
+        await inTime(video.play(), 5000);
         if (token !== cam.token) return;
         cam.opening = false;
-        Object.assign(cam, { side: SIDES[0], checks: 0, scene: null, seen: performance.now(), stat: { n: 0, miss: 0, t: 0, frames: 0 } });
+        Object.assign(cam, { side: SIDES[0], checks: 0, scene: null, fresh: performance.now(), checkedAt: performance.now(), shown: -1, pix: '', stat: { n: 0, miss: 0, t: 0, frames: 0 } });
         cam.ms.open = Math.round(performance.now() - t0);
-        drawZoom(); sync(); run();
+        drawZoom(); sync(); run(); listen(token);
         dog = setInterval(watch, 400);
       } catch (e) {
         if (token !== cam.token) return;
@@ -281,7 +288,6 @@
         next();
         const gap = t - cam.stat.t, st = cam.stat;
         try { if (!frame()) return; } catch (e) { stop(); why.textContent = `Khung ngắm bị lỗi: ${e.message}`; return; }
-        cam.seen = performance.now();
         if (st.t && gap < 1000) { st.n++; st.sum = (st.sum || 0) + gap; if (meta && shown) st.miss += Math.max(0, meta.presentedFrames - shown - 1); }
         st.t = t; st.frames++;
         if (meta) shown = meta.presentedFrames;
@@ -294,15 +300,56 @@
       };
       next();
     }
+    /** Nghe riêng tiếng báo hình mới của camera. Không suy từ việc vẽ: vẽ lại hình cũ vẫn thành công khi camera đã đứng. */
+    function listen(token) {
+      if (!RVFC) return;
+      video.requestVideoFrameCallback((t, meta) => {
+        if (token !== cam.token) return;
+        if (meta.presentedFrames !== cam.shown && !video.paused && !track().muted) cam.fresh = performance.now(); // đang tạm dừng thì số hình vẫn tăng mà hình không đổi
+        cam.shown = meta.presentedFrames;
+        listen(token);
+      });
+    }
+    /** Cách thứ hai, cho trình duyệt không báo hình mới: nhìn thẳng vào điểm ảnh, camera thật luôn có nhiễu nên luôn đổi. */
+    function changed() {
+      if (!video.videoWidth) return false;
+      const x = tiny.getContext('2d', { willReadFrequently: true });
+      x.drawImage(video, 0, 0, 64, 64);
+      const now = x.getImageData(0, 0, 64, 64).data.join(), was = cam.pix;
+      cam.pix = now;
+      return !!was && was !== now;
+    }
     function watch() {
-      if (!cam.stream || cam.paused || document.hidden) return;
-      if (performance.now() - cam.seen > 900 && !cam.locked && video.readyState >= 2) {
-        cam.seen = performance.now();
-        if (cam.rvfc) cam.rvfc = false; // trình duyệt ngừng báo hình mới
-        else { video.srcObject = cam.stream; video.play().catch(() => {}); }
-        run();
-      }
-      if (performance.now() - (cam.sceneAt || 0) > 1400 && !cam.locked) { cam.sceneAt = performance.now(); readScene(); }
+      const now = performance.now(), late = now - cam.checkedAt > 900; // chính trang web vừa bận, không phải camera đứng
+      cam.checkedAt = now; cam.stuck = false;
+      if (!cam.stream || cam.opening) return;
+      if (cam.paused || document.hidden || cam.locked || late) { cam.fresh = now; cam.pix = ''; return; }
+      if (now - cam.fresh > 700 || !RVFC) {
+        const had = !!cam.pix;
+        if (!changed()) cam.stuck = had; else { cam.fresh = now; if (cam.rvfc) { cam.rvfc = false; run(); } }
+      } else cam.pix = '';
+      cam.rescues = cam.rescues.filter((t) => now - t < 30000);
+      const todo = S.rescue(now - cam.fresh, video.paused, cam.rescues.length);
+      if (todo === 'play') { if (video.paused) video.play().catch(() => {}); }
+      else if (todo === 'open') reopen('đứng hình');
+      else if (todo === 'give') { note('đứng hình, thôi mở lại'); stop(); why.textContent = 'Camera không đưa hình nữa. Có thể ứng dụng khác đang dùng. Bấm để mở lại.'; }
+      else if (now - (cam.sceneAt || 0) > 1400) { cam.sceneAt = now; readScene(); }
+    }
+    /** Ghi lại để xem trong Thông số: camera đứng lúc nào, trong tình trạng gì. */
+    function note(what) {
+      const t = track(), since = cam.lastTap ? `${num((performance.now() - cam.lastTap) / 1000)} giây sau khi bấm chụp` : 'chưa chụp tấm nào';
+      cam.log = [...cam.log, `${what}, ${since}${cam.via ? ` (${cam.via})` : ''}${t && t.muted ? ', camera bị hệ thống ngắt' : ''}${video.paused ? ', video tạm dừng' : ''}`].slice(-5);
+    }
+    /** Mở lại đúng camera đang dùng, giữ mức zoom. Giống việc đổi camera bằng tay, nhưng tự làm. */
+    async function reopen(what) {
+      note(what);
+      if (cam.paused || !roll.hidden) { stop(); cam.resume = true; return; } // đang xem cuộn: đóng cuộn mới mở lại
+      cam.rescues.push(performance.now());
+      const z = cam.zoom, counting = cam.counting, job = start(), token = cam.token;
+      await job;
+      if (token !== cam.token || !cam.stream) return;
+      if (z !== 1) setZoom(z);
+      if (counting) status('Camera vừa tự mở lại. Hãy bấm chụp lần nữa.', true);
     }
 
     /* ----- Đọc cảnh, gợi ý máy ----- */
@@ -340,12 +387,22 @@
     async function sendZoom() {
       if (cam.zbusy) return;
       cam.zbusy = true;
+      const token = cam.token;
       try {
-        while (cam.stream && cam.sent !== cam.zoom && !cam.locked) { const z = cam.zoom; await tune(z, cam.torch); cam.sent = z; }
-      } catch (e) { cam.noZoom = true; const [lo, hi] = range(); cam.zoom = Math.min(hi, Math.max(lo, cam.zoom)); drawZoom(); } finally { cam.zbusy = false; }
+        while (cam.stream && token === cam.token && cam.sent !== cam.zoom && !cam.locked) { const z = cam.zoom; await tune(z, cam.torch); if (token === cam.token) cam.sent = z; }
+      } catch (e) { if (token === cam.token && e.late) cam.sent = NaN; // chưa biết máy đã nhận chưa: lần sau gửi lại
+        else if (token === cam.token) { cam.noZoom = true; const [lo, hi] = range(); cam.zoom = Math.min(hi, Math.max(lo, cam.zoom)); drawZoom(); } } finally { cam.zbusy = false; }
+      if (token !== cam.token && cam.stream && !cam.opening && nativeZoom() && cam.sent !== cam.zoom) sendZoom(); // camera đã mở lại trong lúc chờ
     }
-    /** Mỗi lần đổi phải gửi đủ bộ, vì yêu cầu mới thay hẳn yêu cầu cũ. */
-    const tune = (zoom, torch) => track().applyConstraints({ ...SIZE, advanced: [{ ...(nativeZoom() ? { zoom } : {}), ...(cam.caps.torch ? { torch } : {}) }] });
+    /** Mỗi lần đổi phải gửi đủ bộ, vì yêu cầu mới thay hẳn yêu cầu cũ. Xếp hàng từng cái một, quá lâu thì bỏ. */
+    let line = Promise.resolve();
+    const inTime = (job, ms) => Promise.race([job, wait(ms).then(() => { throw Object.assign(new Error('quá lâu'), { late: true }); })]);
+    function tune(zoom, torch) {
+      const t = track(), set = { ...SIZE, advanced: [{ ...(nativeZoom() ? { zoom } : {}), ...(cam.caps.torch ? { torch } : {}) }] };
+      const job = line.then(() => inTime(t.applyConstraints(set), 2500));
+      line = job.catch(() => {});
+      return job;
+    }
     function drawZoom() {
       const [lo, hi] = range();
       zoomBar.replaceChildren(...S.zoomStops(lo, hi).map((z) => { const b = el('button', { onclick: () => { if (!zoomBar.moved) setZoom(z); } }); b.z = z; return b; }));
@@ -408,6 +465,7 @@
           `Zoom: ${nativeZoom() ? `của máy, ${num(c.zoom.min)} đến ${num(c.zoom.max)}` : 'cắt hình'}`, `Đèn: ${c.torch ? 'có' : 'không'}`,
           `Ảnh tĩnh: ${root.ImageCapture ? (cam.fails ? 'có nhưng lỗi' : 'có') : 'không'}`, `Mở camera: ${cam.ms.open || '?'} ms`);
       } else out.push('Camera chưa mở.');
+      out.push(...cam.log.map((x) => `Camera: ${x}`));
       if (cam.last) out.push(`Ảnh vừa chụp: ${cam.last}`);
       if (cam.ms.shot) out.push(`Bấm tới chụp tiếp được: ${cam.ms.shot} ms`);
       if (cam.ms.develop) out.push(`Áp màu một tấm: ${cam.ms.develop} ms`);
@@ -427,8 +485,9 @@
     /** Ảnh tĩnh đủ cảm biến. Phải nói rõ kích thước, nếu không Safari trả về cỡ nhỏ nhất. */
     async function still() {
       const shot = new ImageCapture(track());
-      const size = S.photoSize(shot.getPhotoCapabilities ? await shot.getPhotoCapabilities().catch(() => null) : null);
-      const blob = await Promise.race([shot.takePhoto(size || undefined), wait(7000).then(() => { throw new Error('quá lâu'); })]);
+      await line; // Safari hỏng nếu vừa chụp vừa đổi zoom, đèn
+      const size = S.photoSize(shot.getPhotoCapabilities ? await inTime(shot.getPhotoCapabilities(), 2000).catch(() => null) : null);
+      const blob = await inTime(shot.takePhoto(size || undefined), 7000);
       if (!blob || !blob.size) throw new Error('ảnh rỗng');
       if (['image/jpeg', 'image/png', 'image/webp'].includes(blob.type)) return blob;
       const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' }), c = makeCanvas(bmp.width, bmp.height);
@@ -447,7 +506,9 @@
     async function take() {
       if (cam.counting) { cam.cancel = true; return; } // bấm lần nữa khi đang đếm: huỷ
       if (cam.locked) { cam.queued = true; return; }   // đang chờ ảnh nét: chụp tiếp ngay sau đó
-      if (!cam.stream || cam.paused) return;
+      if (!cam.stream || cam.opening || cam.paused) return;
+      if (track().muted) { reopen('bấm chụp lúc camera bị ngắt'); return; } // chụp lúc này chỉ ra ảnh đen
+      if (cam.stuck) { reopen('bấm chụp lúc đứng hình'); status('Camera vừa đứng, đang mở lại. Hãy bấm chụp lần nữa.', true); return; } // đừng lưu lại hình cũ
       const token = cam.token, gone = () => token !== cam.token;
       hideTip(); menu.hidden = true;
       if (pref.timer) {
@@ -466,27 +527,28 @@
       const how = { cam: pref.cam, aspect: pref.aspect, mirror: mirrored(), zoom: digital(), date: pref.date, thumb: '' };
       cam.lastTap = performance.now();
       cam.locked = true;
-      let raw = null, blob = null;
+      let raw = null, blob = null, broke = false;
       try {
         if (screen) { white.hidden = false; await wait(420); } // chờ camera quen sáng
         if (torch) { cam.torch = true; await tune(cam.zoom, true).catch(() => { cam.torch = false; }); await wait(450); }
         if (gone()) return;
         how.thumb = quick();
         blink.classList.remove('go'); void blink.offsetWidth; blink.classList.add('go');
-        if (pref.full && root.ImageCapture && cam.fails < 2) {
+        raw = grab(); how.via = 'khung hình'; // lấy trước: ảnh tĩnh hỏng thì camera có thể đã đen
+        if (pref.full && root.ImageCapture && !cam.fails) {
           sync();
-          try { blob = await still(); cam.fails = 0; how.via = 'ảnh tĩnh'; } catch (e) { cam.fails++; }
+          try { blob = await still(); how.via = 'ảnh tĩnh'; } catch (e) { if (!gone()) { cam.fails++; broke = true; } } // tự mình tắt camera giữa chừng thì không phải máy hỏng
         }
-        if (!blob) { raw = grab(); how.via = 'khung hình'; }
       } catch (e) {
         status(`Chưa chụp được: ${e.message}`, true);
       } finally {
         white.hidden = true;
-        if (torch && cam.torch && !gone()) { cam.torch = false; tune(cam.zoom, false).catch(() => {}); }
+        if (torch && !gone()) { cam.torch = false; tune(cam.zoom, false).catch(() => {}); }
         cam.locked = false;
         cam.ms.shot = Math.round(performance.now() - t0);
-        cam.seen = performance.now();
-        if (!gone() && nativeZoom() && cam.sent !== cam.zoom) sendZoom();
+        cam.via = how.via;
+        if (broke && !gone()) { reopen('ảnh nét bị lỗi'); status('Máy này không lấy được ảnh nét tối đa. Đã giữ tấm vừa chụp ở cỡ thường.', true); }
+        else if (!gone() && nativeZoom() && cam.sent !== cam.zoom) sendZoom();
         sync();
       }
       // nút chụp đã mở lại; phần dưới chạy tiếp phía sau
@@ -602,7 +664,7 @@
         if (cam.opening) { cam.resume = true; stop(); }
         else if (cam.stream) { cam.paused = true; cam.loop++; clearTimeout(cam.warm); cam.warm = setTimeout(() => { cam.resume = true; stop(); }, WARM); }
         developSoon();
-      } else if (cam.stream) { clearTimeout(cam.warm); cam.paused = false; cam.seen = performance.now(); cam.stat.t = 0; run(); } else start();
+      } else if (cam.stream) { clearTimeout(cam.warm); cam.paused = false; cam.fresh = performance.now(); cam.stat.t = 0; if (track().muted) reopen('về từ cuộn phim'); else { if (video.paused) video.play().catch(() => {}); run(); } } else start();
       sync();
     }
     async function edit() {
@@ -721,7 +783,7 @@
     }
     function sync() {
       const live = !!cam.stream && !cam.opening, c = FL.cameraById(pref.cam);
-      vis(cover, !live); vis(open, !cam.opening);
+      vis(cover, !live); vis(open, !cam.opening || cam.slow);
       finder.classList.toggle('off', !live);
       vis(over, live);
       vis(mirrorBtn, pref.front);
@@ -755,7 +817,7 @@
     box.append(top, view, strip, keys, menu, roll, sheet, video, white);
     document.addEventListener('visibilitychange', () => {
       if (state.tab !== 'shoot') return;
-      if (document.hidden) { if (active()) { cam.resume = true; stop(); } } else if (cam.resume && roll.hidden) start();
+      if (document.hidden) { if (active()) { cam.resume = true; stop(); } } else wake();
     });
     if (store) store.all().then((old) => {
       items = [...old.filter((x) => !items.some((y) => y.id === x.id)), ...items].sort((a, b) => a.id - b.id);
