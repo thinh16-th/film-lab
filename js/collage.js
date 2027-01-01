@@ -931,8 +931,8 @@
         drawTop(out.getContext('2d'), out.width, out.height, false);
         const blob = await new Promise((res, rej) => out.toBlob((b) => (b ? res(b) : rej(new Error('không tạo được file'))), mime, quality));
         const name = `ghep_${FL.dayString(new Date())}_${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}_film.${ext}`;
-        app.deliver([{ blob, name }]);
-        status(`Đã xuất ${name} (${out.width}×${out.height}).`);
+        if (await app.deliver([{ blob, name }])) status('Bỏ qua: ảnh ghép này đã lưu.');
+        else status(`Đã xuất ${name} (${out.width}×${out.height}).`);
       } catch (e) {
         status(`Không xuất được ảnh ghép: ${e.message}`, true);
       } finally {

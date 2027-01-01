@@ -371,6 +371,9 @@ textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--seam); border
 #tray[open] figure { animation: feed .9s var(--ease) both; }
 #tray img { display: block; min-height: 0; max-width: 100%; max-height: calc(100dvh - 210px); object-fit: contain; -webkit-touch-callout: default; user-select: auto; }
 #tray figcaption { flex: none; padding-top: 8px; text-align: center; color: #3b3a36; overflow-wrap: anywhere; }
+#ask { width: min(360px, 100vw - 32px); padding: 18px 16px 16px; border: 0; border-radius: 16px; background: var(--body); color: var(--text); }
+#ask::backdrop { background: rgba(16, 17, 19, .6); }
+#ask p { margin: 0 0 16px; text-align: center; overflow-wrap: anywhere; }
 .trayBtns { flex: none; display: flex; gap: 10px; }
 .trayBtns .btn { flex: 1; min-height: 48px; }
 @keyframes feed { from { transform: translateY(-60%); clip-path: inset(60% 0 0 0); } to { transform: none; clip-path: inset(0 -10px -10px -10px); } }
@@ -431,6 +434,7 @@ body:not(.has-image) #stage { align-content: center; }
 .shCards { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
 .shCard { display: flex; flex-direction: column; min-width: 0; padding: 4px 4px 7px; border: 2px solid transparent; border-radius: 12px; background: #33363a; text-align: left; cursor: pointer; } .shCard[aria-pressed=true] { border-color: #ffc26b; }
 .shCard .art { position: relative; display: block; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: #46494e; } .shCard canvas { width: 100%; height: 100%; display: block; } .shCard .camBody { position: absolute; left: 50%; top: 50%; width: 72%; height: auto; transform: translate(-50%, -50%); } .shCard .art:has(canvas) .camBody { left: auto; top: auto; right: 3px; bottom: 3px; width: 40%; transform: none; }
+.shFrames .art canvas { padding: 6px; object-fit: contain; }
 .shCard b, .shCard small { display: block; padding: 0 3px; } .shCard b { margin-top: 5px; font-size: 13px; } .shCard small { color: #b9b8b3; font-size: 12px; line-height: 1.3; }
 .shRoll { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; background: #131416; } .shRoll .shTop .btn, .shActs .btn { color: var(--text); } .shActs .btn.primary { color: var(--accent-text); }
 .shRollGrid { flex: 1; min-height: 0; overflow: hidden auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 10px; padding: 12px; }

@@ -455,19 +455,26 @@
     if (!files.length) return;
     const bad = [];
     const first = state.images.length;
-    for (const f of files) {
-      if (!ACCEPT.includes(f.type)) { bad.push(f.name); continue; }
+    const good = [];
+    for (const file of files) {
+      if (ACCEPT.includes(file.type)) good.push({ file, hash: await FL.saved.fingerprint(file) }); else bad.push(file.name);
+    }
+    const { fresh, again } = FL.saved.dedupe(good, state.images);
+    for (const { file: f, hash } of fresh) {
       try {
-        state.images.push(await makeImage(f));
+        const img = await makeImage(f);
+        img.hash = hash;
+        state.images.push(img);
       } catch (e) {
         bad.push(f.name);
       }
     }
     renderThumbs();
     if (state.cur < 0 && state.images.length > first) await select(first); // đang chỉnh ảnh khác thì để yên
-    if (state.tab === 'collage') collage.added(state.images.slice(first));
-    if (bad.length) status(`Bỏ qua ${bad.length} file không đọc được: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? '…' : ''}`, true);
-    else status(`Đã nạp ${state.images.length - first} ảnh.`);
+    if (state.tab === 'collage') collage.added([...again.filter((x) => state.images.includes(x)), ...state.images.slice(first)]); // ảnh đã nạp sẵn vẫn được đưa vào ô
+    const dup = again.length ? `Bỏ qua ${again.length} ảnh trùng, đã có trong danh sách.` : '', n = state.images.length - first;
+    if (bad.length) status(`Bỏ qua ${bad.length} file không đọc được: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? '…' : ''}${dup ? `. ${dup}` : ''}`, true);
+    else status([n || !dup ? `Đã nạp ${n} ảnh.` : '', dup].filter(Boolean).join(' '));
   }
 
   async function decode(img, maxSide) {
@@ -2254,42 +2261,65 @@
 
   /* Giao ảnh cho user. Máy tính: tải ngay, ảnh nhỏ nhả ra ở khe. Điện thoại: mở khay có nút lưu,
      vì trình duyệt chỉ cho chia sẻ vào Ảnh khi user vừa bấm nút. */
-  let printTimer = 0, trayItems = [];
+  let printTimer = 0, trayItems = [], trayFresh = [], askYes = null;
+  const book = FL.saved.ledger({ getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) });
+  /** Hỏi lại trước khi lưu thêm bản nữa. yes chạy ngay trong cú chạm, vì Safari chỉ mở bảng chia sẻ lúc đó. */
+  function ask(text, label, yes) {
+    askYes = yes;
+    $('askText').textContent = text;
+    $('askYes').textContent = label;
+    $('ask').showModal();
+  }
+  function saveFiles(items) {
+    items.forEach((x, i) => setTimeout(() => download(x.blob, x.name), i * 400));
+    book.add(items.map((x) => x.hash));
+  }
   function thumbOf(blob, img, done) {
     const url = URL.createObjectURL(blob);
     img.onload = () => done(url);
     img.onerror = () => URL.revokeObjectURL(url);
     img.src = url;
   }
-  function deliver(items, saved) {
-    if (!items.length) return;
-    const last = items[items.length - 1];
+  /** saved: đã ghi ra folder. Trả về số ảnh chưa lưu vì đã lưu trước đó (máy tính; điện thoại thì khay tự báo). */
+  async function deliver(items, saved) {
+    if (!items.length) return 0;
+    if (!saved) for (const x of items) x.hash = await FL.saved.fingerprint(x.blob); // tính xong trước khi hiện khay: lúc bấm Lưu không được chờ
+    const { fresh, old } = saved ? { fresh: items, old: [] } : book.split(items);
+    const last = (fresh.length ? fresh : items)[(fresh.length || items.length) - 1];
+    const oldText = old.length > 1 ? `${old.length} ảnh này đã lưu rồi.` : old.length ? `Ảnh này đã lưu ${FL.saved.when(book.at(old[0].hash))}.` : '';
     if (TOUCH && !saved) {
       const tray = $('tray');
       trayItems = items;
+      trayFresh = fresh;
       thumbOf(last.blob, tray.querySelector('img'), () => {});
-      tray.querySelector('figcaption').textContent = items.length > 1 ? `${items.length} ảnh đã xuất` : last.name;
-      $('traySave').textContent = items.length > 1 ? `Lưu ${items.length} ảnh` : 'Lưu ảnh';
+      tray.querySelector('figcaption').textContent = !old.length ? (items.length > 1 ? `${items.length} ảnh đã xuất` : last.name) : fresh.length ? `${items.length} ảnh đã xuất. Bỏ qua ${old.length} ảnh đã lưu.` : `${oldText} Lưu thêm bản nữa?`;
+      $('traySave').textContent = old.length && fresh.length ? `Lưu ${fresh.length} ảnh mới` : old.length ? 'Lưu thêm bản nữa' : items.length > 1 ? `Lưu ${items.length} ảnh` : 'Lưu ảnh';
+      $('trayAll').textContent = `Lưu cả ${items.length}`;
+      $('trayAll').style.display = old.length && fresh.length ? '' : 'none';
       if (!tray.open) tray.showModal();
-      return;
+      return 0;
     }
-    if (!saved) items.forEach((x, i) => setTimeout(() => download(x.blob, x.name), i * 300));
+    if (!saved) saveFiles(fresh);
+    if (old.length) ask(`${oldText} Lưu thêm bản nữa?`, 'Lưu thêm bản nữa', () => { saveFiles(old); status(`Đã lưu thêm ${old.length} ảnh.`); });
+    if (!fresh.length) return old.length;
     const p = $('print');
     thumbOf(last.blob, p.querySelector('img'), (url) => {
-      p.querySelector('span').textContent = items.length > 1 ? `${items.length} ảnh` : 'Đã xuất';
+      p.querySelector('span').textContent = fresh.length > 1 ? `${fresh.length} ảnh` : 'Đã xuất';
       p.classList.remove('go');
       void p.offsetWidth; // chạy lại hoạt ảnh từ đầu
       p.classList.add('go');
       clearTimeout(printTimer);
       printTimer = setTimeout(() => { p.classList.remove('go'); URL.revokeObjectURL(url); }, 3700);
     });
+    return old.length;
   }
-  async function saveTray() {
-    const files = trayItems.map((x) => new File([x.blob], x.name, { type: x.blob.type }));
+  async function saveTray(all) {
+    const list = all || !trayFresh.length ? trayItems : trayFresh;
+    const files = list.map((x) => new File([x.blob], x.name, { type: x.blob.type }));
     if (navigator.canShare && navigator.canShare({ files })) {
-      try { await navigator.share({ files }); closeTray(); return; } catch (e) { if (e.name === 'AbortError') return; }
+      try { await navigator.share({ files }); book.add(list.map((x) => x.hash)); closeTray(); return; } catch (e) { if (e.name === 'AbortError') return; }
     }
-    trayItems.forEach((x, i) => setTimeout(() => download(x.blob, x.name), i * 400));
+    saveFiles(list);
     closeTray();
   }
   function closeTray() { $('tray').close(); }
@@ -2323,9 +2353,10 @@
     } finally {
       setBusy(false);
     }
-    if (done.length) deliver(done, !!dirHandle);
+    const skip = done.length ? await deliver(done, !!dirHandle) : 0;
     const ok = list.length - failed.length;
     if (failed.length) status(`Xuất được ${ok}/${list.length}. Lỗi: ${failed.slice(0, 2).join('; ')}`, true);
+    else if (skip) status(`${ok > skip ? `Đã xuất ${ok - skip} ảnh. ` : ''}Bỏ qua ${skip} ảnh đã lưu.`);
     else status(`Đã xuất ${ok} ảnh${shrunk ? `, ${shrunk} ảnh bị thu nhỏ vì vượt giới hạn GPU` : ''}.`);
   }
 
@@ -2366,9 +2397,13 @@
       const on = document.body.classList.toggle('show-help');
       $('btnHelp').setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    $('traySave').addEventListener('click', saveTray);
+    $('traySave').addEventListener('click', () => saveTray(false));
+    $('trayAll').addEventListener('click', () => saveTray(true));
+    $('askYes').addEventListener('click', () => { const yes = askYes; $('ask').close(); if (yes) yes(); });
+    $('askNo').addEventListener('click', () => $('ask').close());
+    $('ask').addEventListener('close', () => { askYes = null; });
     $('trayClose').addEventListener('click', closeTray);
-    $('tray').addEventListener('close', () => { trayItems = []; URL.revokeObjectURL($('tray').querySelector('img').src); });
+    $('tray').addEventListener('close', () => { trayItems = []; trayFresh = []; URL.revokeObjectURL($('tray').querySelector('img').src); });
     $('fmt').addEventListener('change', () => { $('fmtLabel').textContent = $('fmt').selectedOptions[0].textContent; });
     document.addEventListener('pointerdown', (e) => { if (!$('fmtBox').contains(e.target)) $('fmtBox').open = false; });
     if (!makeCanvas(1, 1).toDataURL('image/webp').startsWith('data:image/webp')) $('fmt').querySelector('[value=webp]').remove(); // Safari không ghi được WebP
@@ -2486,7 +2521,7 @@
       exportFormat: () => ({ ext: $('fmt').value, mime: MIME[$('fmt').value], quality: exportQuality() }),
       ui: { sliderRow, selectRow, colorRow, checkRow, button, section, seg, pair, hint, controls },
     });
-    shoot = FL.initShoot({ $, el, state, status, makeCanvas, makeImage, freshHist, renderFull, rebuild, download,
+    shoot = FL.initShoot({ $, el, state, status, makeCanvas, makeImage, freshHist, renderFull, rebuild, download, ask,
       close: () => setTab(lastEdit),
       paintLook: (src, r) => { // vẽ thử một công thức lên ảnh nhỏ bằng bộ vẽ ảnh mẫu
         try { if (!thumbEngine || thumbEngine.lost) thumbEngine = new FL.Engine(makeCanvas(1, 1)); thumbEngine.setImage(src); thumbEngine.setMask(null); thumbEngine.render(r, { noFrame: true }); return thumbEngine.canvas; } catch (e) { return null; }

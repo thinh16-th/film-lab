@@ -19,6 +19,14 @@
   };
   /** Các tấm mà nút Lưu, Xoá sẽ áp dụng. sel: Set id đang chọn, hoặc null khi không ở chế độ chọn. */
   S.targets = (items, sel, view) => (view ? [view] : items.filter((x) => (sel ? sel.has(x.id) : !x.shared)));
+  /** Tách tấm chưa lưu và tấm đã lưu. */
+  S.splitSaved = (list) => ({ fresh: list.filter((x) => !x.shared), old: list.filter((x) => x.shared) });
+  /** Thay khung của máy bằng khung khác, giữ nguyên màu. id rỗng hoặc trùng khung của máy: để nguyên. */
+  S.withFrame = function (r, id) {
+    if (!id || id === r.frameStyle || !FL.ENUMS.frameStyle.includes(id)) return r;
+    const F = FL.frames.STYLES[id], D = FL.DEFAULT_RECIPE;
+    return Object.assign(r, { frameStyle: id, framePad: (F && F.pad) || 0, frameShift: 0, frameColor: D.frameColor, frameAspect: 'none' });
+  };
   /** Các mức zoom có nút: 0,5 chỉ khi máy có góc siêu rộng. */
   S.zoomStops = (lo, hi) => [...(lo < 0.95 ? [lo] : []), ...[1, 2, 4].filter((z) => z >= lo && z <= hi + 0.01)];
   /** Kéo ngang 90 điểm là gấp đôi, nên cảm giác đều ở mọi mức. */
@@ -644,8 +652,8 @@
       x.disk = false;
     }
     /** Đã chia sẻ hay chưa ghi riêng ngoài kho ảnh: khỏi phải chép và ghi lại cả tấm chỉ vì một dấu. */
-    const marks = () => { try { return new Set(JSON.parse(localStorage.getItem(SHARED)) || []); } catch (e) { return new Set(); } };
-    const mark = (list, on) => { const m = marks(); for (const x of list) { if (on) m.add(x.id); else m.delete(x.id); } try { localStorage.setItem(SHARED, JSON.stringify([...m])); } catch (e) { /* chế độ riêng tư: lần sau hiện lại là chưa lưu */ } };
+    const marks = () => { try { return new Map((JSON.parse(localStorage.getItem(SHARED)) || []).map((x) => (Array.isArray(x) ? x : [x, 0]))); } catch (e) { return new Map(); } }; // id -> giờ lưu; bản cũ chỉ có id
+    const mark = (list, on) => { const m = marks(); for (const x of list) { if (on) m.set(x.id, x.savedAt || 0); else m.delete(x.id); } try { localStorage.setItem(SHARED, JSON.stringify([...m])); } catch (e) { /* chế độ riêng tư: lần sau hiện lại là chưa lưu */ } };
     let writes = Promise.resolve(); // ghi lần lượt, để tấm này không bị xoá file lúc đang chép
     const inLine = (job) => { const p = writes.then(job); writes = p.catch(() => {}); return p; };
     const save = (x) => inLine(async () => {
@@ -679,12 +687,13 @@
     const drop = (x) => { const i = items.indexOf(x); if (i >= 0) items.splice(i, 1); };
     async function imageOf(item, light) {
       const img = await app.makeImage(new File([item.file], S.fileName(item), { type: item.file.type || 'image/jpeg', lastModified: item.time }), light);
-      img.recipe = recipeOf(item.cam, item.date !== false);
+      img.recipe = S.withFrame(recipeOf(item.cam, item.date !== false), item.frame);
       img.geo.flipH = !!item.mirror;
       img.geo.crop = S.crop(img.w, img.h, item.aspect, item.zoom || 1);
       if (!light) img.hist = app.freshHist(img);
       return img;
     }
+    const lookOf = (x) => `${x.cam}|${x.frame || ''}`;
     /** Đang ngắm thì đợi ngớt tay mới áp màu, để khung ngắm không khựng. */
     function developSoon() {
       clearTimeout(devTimer);
@@ -701,7 +710,7 @@
           if (!item || state.tab !== 'shoot') break; // dùng chung bộ vẽ với phần chỉnh ảnh: rời tab thì nghỉ, quay lại làm tiếp
           if (cam.stream && !cam.paused && (cam.locked || cam.counting || performance.now() - cam.lastTap < 1500)) { again = true; break; }
           while (state.busy) await wait(200); // đang xuất ở tab khác
-          const t0 = performance.now(), used = item.cam;
+          const t0 = performance.now(), used = lookOf(item);
           try {
             if (item.disk) await inLine(() => hold(item));
             const img = await imageOf(item, true);
@@ -712,7 +721,7 @@
               thumb = c.toDataURL('image/jpeg', 0.8); size = `${cv.width} × ${cv.height}`;
             } });
             URL.revokeObjectURL(img.url);
-            if (item.cam !== used) continue; // vừa đổi máy trong lúc áp màu
+            if (lookOf(item) !== used) continue; // vừa đổi máy hoặc khung trong lúc áp màu
             dropUrl(item);
             Object.assign(item, { out: r.blob, w: img.w, h: img.h, thumb });
             delete item.prev; delete item.tries;
@@ -720,11 +729,11 @@
             cam.last = `${img.w} × ${img.h} (${item.via}), lưu ra ${size}`;
             if (items.includes(item) && !item.lost) await save(item).catch(() => { item.lost = true; status('Hết chỗ cất trong trình duyệt. Hãy lưu ảnh rồi xoá bớt cuộn.', true); });
           } catch (e) {
-            if (item.cam !== used || !items.includes(item)) continue;
+            if (lookOf(item) !== used || !items.includes(item)) continue;
             item.tries = (item.tries || 0) + 1;
             if (item.tries < 3) { await wait(400); continue; } // thường là thiếu bộ nhớ nhất thời
             delete item.tries;
-            if (item.prev) { Object.assign(item, item.prev); delete item.prev; if (item.shared) mark([item], true); status(`Chưa đổi được máy: ${e.message}. Ảnh vẫn giữ như cũ, hãy thử lại.`, true); }
+            if (item.prev) { Object.assign(item, item.prev); delete item.prev; if (item.shared) mark([item], true); status(`Chưa đổi được: ${e.message}. Ảnh vẫn giữ như cũ, hãy thử lại.`, true); }
             else { item.failed = true; status(`Chưa áp màu được một tấm: ${e.message}. Bản gốc vẫn còn, bấm Đổi máy để thử lại.`, true); }
           }
           sync();
@@ -739,10 +748,10 @@
 
     const title = el('b'), pickBtn = text('Chọn', () => { sel = sel ? null : new Set(); sync(); }, 'small');
     const grid = el('div', { class: 'shRollGrid' }), photo = el('img', { class: 'shPhoto', alt: 'Ảnh đang xem' }), info = el('p', { class: 'shInfo' });
-    const delBtn = text('Xoá', remove), filmOf = text('Đổi máy', () => openSheet(big)), editBtn = text('Chỉnh', edit), saveBtn = text('Lưu', share, 'primary');
+    const delBtn = text('Xoá', remove), filmOf = text('Đổi máy', () => openSheet(big)), frameBtn = text('Khung', () => openFrames(big)), editBtn = text('Chỉnh', edit), saveBtn = text('Lưu', () => share(), 'primary'), allBtn = text('Lưu cả', () => share(true));
     const roll = el('div', { class: 'shRoll', hidden: '' }, [
       el('div', { class: 'shTop' }, [icon('back', 'Quay lại', () => { if (big) { dropUrl(big); big = null; sync(); } else if (sel) { sel = null; sync(); } else showRoll(false); }), title, pickBtn]),
-      grid, photo, info, el('div', { class: 'shActs' }, [delBtn, filmOf, editBtn, saveBtn])]);
+      grid, photo, info, el('div', { class: 'shActs' }, [delBtn, filmOf, frameBtn, editBtn, allBtn, saveBtn])]);
     { // vuốt ngang để xem tấm kế
       let from = null;
       photo.draggable = false;
@@ -793,10 +802,16 @@
       big = null; sel = null;
       sync();
     }
-    /** Safari chỉ mở bảng chia sẻ ngay sau cú chạm: ảnh phải xong từ trước, ở đây không chờ gì cả. */
-    async function share() {
-      const list = S.targets(items, sel, big).filter((x) => x.out);
+    /** Chọn nhiều tấm thì chỉ lưu tấm mới, trừ khi bấm "Lưu cả"; toàn tấm đã lưu thì hỏi lại. */
+    function share(all) {
+      const list = S.targets(items, sel, big).filter((x) => x.out), { fresh, old } = S.splitSaved(list);
       if (!list.length) return;
+      if (all === true || !old.length) send(list);
+      else if (fresh.length) send(fresh, old.length);
+      else app.ask(`${old.length > 1 ? `${old.length} tấm này đã lưu rồi` : `Tấm này đã lưu ${FL.saved.when(old[0].savedAt)}`}. Lưu thêm bản nữa?`, 'Lưu thêm bản nữa', () => send(old));
+    }
+    /** Safari chỉ mở bảng chia sẻ ngay sau cú chạm: ảnh phải xong từ trước, ở đây không chờ gì cả. */
+    async function send(list, skipped) {
       const names = FL.uniqueNames(list.map(S.fileName)), files = list.map((x, i) => new File([x.out], names[i], { type: 'image/jpeg' }));
       if (navigator.canShare && navigator.canShare({ files })) {
         try { await navigator.share({ files }); } catch (e) {
@@ -804,18 +819,18 @@
           return;
         }
       } else files.forEach((f, i) => setTimeout(() => app.download(f, f.name), i * 400));
-      for (const x of list) x.shared = true;
+      for (const x of list) { x.shared = true; x.savedAt = Date.now(); }
       mark(list, true);
       sel = null;
-      status(`Đã chia sẻ ${list.length} ảnh. Ảnh vẫn còn trong cuộn tới khi bạn xoá.`);
+      status(`Đã chia sẻ ${list.length} ảnh.${skipped ? ` Bỏ qua ${skipped} ảnh đã lưu.` : ''} Ảnh vẫn còn trong cuộn tới khi bạn xoá.`);
       sync();
     }
-    /** Đổi máy cho một tấm đã chụp: áp màu lại từ bản gốc. */
-    function refilm(item, id) {
-      if (item.cam === id && item.out) return;
+    /** Đổi máy hoặc khung cho một tấm đã chụp: làm lại từ bản gốc. to: {cam} hoặc {frame}; frame rỗng là khung của máy. */
+    function refilm(item, to) {
+      if (lookOf({ ...item, ...to }) === lookOf(item) && item.out) return;
       dropUrl(item);
-      if (item.out) item.prev = { cam: item.cam, out: item.out, thumb: item.thumb, shared: item.shared }; // giữ bản cũ tới khi bản mới xong
-      Object.assign(item, { cam: id, out: null, shared: false });
+      if (item.out) item.prev = { cam: item.cam, frame: item.frame, out: item.out, thumb: item.thumb, shared: item.shared, savedAt: item.savedAt }; // giữ bản cũ tới khi bản mới xong
+      Object.assign(item, { ...to, out: null, shared: false, savedAt: 0 });
       mark([item], false);
       delete item.failed; delete item.tries;
       sync();
@@ -834,7 +849,7 @@
       const group = (name, ids) => (ids.length ? [el('h3', { text: name }), el('div', { class: 'shCards' }, ids.map((id) => {
         const c = FL.cameraById(id), art = el('span', { class: 'art' });
         art.innerHTML = FL.cameraSvg(c);
-        const b = el('button', { class: 'shCard', 'data-cam': id, onclick: () => { if (sheetFor) { refilm(sheetFor, id); sheet.hidden = true; } else setCam(id); sync(); } }, [art, el('b', { text: c.name }), el('small', { text: c.line })]);
+        const b = el('button', { class: 'shCard', 'data-cam': id, onclick: () => { if (sheetFor) { refilm(sheetFor, { cam: id }); sheet.hidden = true; } else setCam(id); sync(); } }, [art, el('b', { text: c.name }), el('small', { text: c.line })]);
         cards.push({ id, art });
         return b;
       }))] : []);
@@ -853,13 +868,50 @@
         await wait(0);
       }
     }
-    async function sampleOf(item) {
+    /** Đổi khung nhanh: mỗi ô là chính tấm ảnh này trong khung đó. */
+    async function openFrames(item) {
+      if (!item || cam.counting || cam.locked) return;
+      sheetFor = item; menu.hidden = true; hideTip();
+      sheetTitle.textContent = 'Đổi khung cho ảnh này';
+      const own = recipeOf(item.cam, false).frameStyle, cards = [];
+      const group = (name, ids) => [el('h3', { text: name }), el('div', { class: 'shCards shFrames' }, ids.map((id) => {
+        const F = FL.frames.STYLES[id], art = el('span', { class: 'art' });
+        cards.push({ id, art });
+        return el('button', { class: 'shCard', 'data-frame': id, onclick: () => { refilm(item, { frame: id === own ? null : id }); sheet.hidden = true; sync(); } }, [art, el('b', { text: F ? F.name : 'Không khung' }), el('small', { text: F ? F.note : 'Chỉ có ảnh' })]);
+      }))];
+      sheetBody.replaceChildren(...group('Khung của máy', [own]), ...group('Khung khác', FL.ENUMS.frameStyle.filter((id) => id !== own)));
+      sheetBody.scrollTop = 0;
+      sheet.hidden = false;
+      sync();
+      const job = ++paintJob, src = await sampleOf(item, true).catch(() => null);
+      if (!src || job !== paintJob || sheet.hidden) return;
+      const pic = app.paintLook(src, { ...recipeOf(item.cam, false), frameStyle: 'none' });
+      if (!pic) return;
+      for (const { id, art } of cards) {
+        const r = S.withFrame(recipeOf(item.cam, false), id), c = makeCanvas(pic.width, pic.height);
+        if (id === 'none') c.getContext('2d').drawImage(pic, 0, 0);
+        else {
+          const L = FL.frames.layout(id, pic.width, pic.height, { pad: r.framePad, fit: r.frameFit, shift: r.frameShift, maxSize: 320 });
+          c.width = L.W; c.height = L.H;
+          FL.frames.draw(c.getContext('2d'), pic, L, id, { paper: r.frameColor, text: '', lines: ['', ''], label: '', n: 1, mono: r.preset === 'trix' });
+        }
+        art.append(c);
+      }
+    }
+    /** whole: đúng phần ảnh được giữ lại, không cắt vuông. */
+    async function sampleOf(item, whole) {
       const side = 168, c = makeCanvas(side, side);
       if (item) {
         if (item.disk) await inLine(() => hold(item));
         const bmp = await createImageBitmap(item.file, { imageOrientation: 'from-image' }), m = Math.min(bmp.width, bmp.height), x = c.getContext('2d');
-        if (item.mirror) x.setTransform(-1, 0, 0, 1, side, 0);
-        x.drawImage(bmp, (bmp.width - m) / 2, (bmp.height - m) / 2, m, m, 0, 0, side, side);
+        let cut = [(bmp.width - m) / 2, (bmp.height - m) / 2, m, m];
+        if (whole) {
+          const k = S.crop(bmp.width, bmp.height, item.aspect, item.zoom || 1);
+          cut = [k.x * bmp.width, k.y * bmp.height, k.w * bmp.width, k.h * bmp.height];
+          [c.width, c.height] = S.fit(cut[2], cut[3], 300);
+        }
+        if (item.mirror) x.setTransform(-1, 0, 0, 1, c.width, 0);
+        x.drawImage(bmp, ...cut, 0, 0, c.width, c.height);
         bmp.close();
       } else {
         if (!cam.stream || !video.videoWidth) return null;
@@ -869,7 +921,7 @@
     }
 
     function drawRoll() {
-      const list = S.targets(items, sel, big), wet = list.filter((x) => !x.out && !x.failed).length, okay = list.filter((x) => x.out).length;
+      const list = S.targets(items, sel, big), wet = list.filter((x) => !x.out && !x.failed).length, done = S.splitSaved(list.filter((x) => x.out)), okay = done.fresh.length + done.old.length, mixed = !!sel && !!done.fresh.length && !!done.old.length;
       title.textContent = big ? `${items.length - items.indexOf(big)} / ${items.length}` : sel ? `Đã chọn ${sel.size}` : `Cuộn phim, ${items.length} ảnh`;
       pickBtn.style.display = big || !items.length ? 'none' : '';
       pickBtn.textContent = sel ? 'Xong' : 'Chọn';
@@ -885,11 +937,12 @@
         }) : [el('p', { text: 'Chưa có ảnh nào.' })]));
       }
       const c = big && FL.cameraById(big.cam);
-      info.textContent = big ? `${c ? c.name : ''}${big.w ? ` · gốc ${big.w} × ${big.h}` : ''} · ${big.via}${big.shared ? ' · đã chia sẻ' : ' · chưa lưu'}` : items.some((x) => !x.shared) ? 'Chấm cam: chưa lưu vào thư viện.' : '';
-      vis(editBtn, big); vis(filmOf, big); vis(delBtn, big || sel);
+      info.textContent = big ? `${c ? c.name : ''}${big.frame ? ` · khung ${(FL.frames.STYLES[big.frame] || { name: 'không' }).name}` : ''}${big.w ? ` · gốc ${big.w} × ${big.h}` : ''} · ${big.via}${big.shared ? ' · đã chia sẻ' : ' · chưa lưu'}` : mixed ? `Bỏ qua ${done.old.length} ảnh đã lưu.` : items.some((x) => !x.shared) ? 'Chấm cam: chưa lưu vào thư viện.' : '';
+      vis(allBtn, mixed && !wet); allBtn.textContent = `Lưu cả ${okay}`;
+      vis(editBtn, big); vis(filmOf, big); vis(frameBtn, big); vis(delBtn, big || sel);
       delBtn.disabled = !list.length;
       saveBtn.disabled = !okay || wet > 0;
-      saveBtn.textContent = wet ? `Đang áp màu, còn ${wet}…` : big ? 'Lưu ảnh' : okay ? `Lưu ${okay} ảnh` : sel ? 'Chọn ảnh để lưu' : 'Đã lưu hết';
+      saveBtn.textContent = wet ? `Đang áp màu, còn ${wet}…` : big ? 'Lưu ảnh' : mixed ? `Lưu ${done.fresh.length} ảnh mới` : okay ? `Lưu ${okay} ảnh` : sel ? 'Chọn ảnh để lưu' : 'Đã lưu hết';
     }
     function sync() {
       const live = !!cam.stream && !cam.opening, c = FL.cameraById(pref.cam);
@@ -914,7 +967,7 @@
       shut.disabled = !live;
       shut.classList.toggle('wait', cam.locked);
       shut.setAttribute('aria-label', cam.counting ? 'Huỷ chụp' : 'Chụp');
-      for (const b of [...strip.children, ...sheetBody.querySelectorAll('.shCard')]) b.setAttribute('aria-pressed', String(b.dataset.cam === (sheetFor && !sheet.hidden ? sheetFor.cam : pref.cam)));
+      for (const b of [...strip.children, ...sheetBody.querySelectorAll('.shCard')]) b.setAttribute('aria-pressed', String(b.dataset.frame ? !!sheetFor && b.dataset.frame === S.withFrame(recipeOf(sheetFor.cam, false), sheetFor.frame).frameStyle : b.dataset.cam === (sheetFor && !sheet.hidden ? sheetFor.cam : pref.cam)));
       if (filmBtn.cam !== c.id) { filmBtn.cam = c.id; filmBtn.innerHTML = FL.cameraSvg(c); filmBtn.append(el('span', { text: c.name })); filmBtn.setAttribute('aria-label', `Máy ${c.name}, bấm để đổi`); }
       const last = items[items.length - 1];
       rollBtn.style.backgroundImage = last && last.thumb ? `url(${last.thumb})` : '';
@@ -934,7 +987,7 @@
     });
     if (store) store.all().then((old) => {
       const m = marks();
-      for (const x of old) { x.disk = true; x.shared = x.shared || m.has(x.id); }
+      for (const x of old) { x.disk = true; x.shared = x.shared || m.has(x.id); x.savedAt = m.get(x.id) || x.savedAt || 0; }
       items = [...old.filter((x) => !items.some((y) => y.id === x.id)), ...items].sort((a, b) => a.id - b.id);
       lastId = items.length ? items[items.length - 1].id : 0;
       sync();
