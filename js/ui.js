@@ -280,6 +280,7 @@
       if (state.busy || !img || !state.src || own()) return;
       const styled = img.recipe.frameStyle !== 'none';
       if (engine.lost) { rebuild(); if (engine.lost) return; }
+      if (!engine.ready) { scheduleRender(); return; } // vừa mở trang, bộ màu còn đang biên dịch: không đứng chờ
       engine.render(img.recipe, {
         original: state.original,
         noFrame: !bare() || styled,
@@ -425,7 +426,7 @@
   /** first: sẽ mở ngay, nên giữ ảnh đã giải mã ở img.bmp cho select dùng. light: chỉ để vẽ ra một lần (tab Chụp): giữ ảnh đã giải mã ở img.bmp, bỏ ảnh nhỏ và lịch sử. */
   async function makeImage(f, light, first) {
     const bmp = await toBitmap(f, { imageOrientation: 'from-image' });
-    const side = Math.min(bmp.width, bmp.height), tc = makeCanvas(light ? 1 : 168, light ? 1 : 168), tx = tc.getContext('2d');
+    const side = Math.min(bmp.width, bmp.height), tc = makeCanvas(light ? 1 : 168, light ? 1 : 168), tx = tc.getContext('2d', { willReadFrequently: true }); // vẽ bằng CPU: đọc ra ngay, không phải chờ GPU
     tx.imageSmoothingQuality = 'high';
     if (!light) tx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 168, 168);
     const exif = f.type === 'image/jpeg' ? FL.readExif(await f.slice(0, 262144).arrayBuffer()) : {};
@@ -798,7 +799,6 @@
     clearTimeout(nearTimer);
     near = []; nearTimer = 0;
     if (!src || !job) return;
-    try { if (!thumbEngine || thumbEngine.lost) thumbEngine = new FL.Engine(makeCanvas(1, 1)); } catch (e) { return; } // thiếu bộ nhớ GPU: vẫn chọn được, chỉ không có ảnh mẫu
     if (job.done !== src) { job.done = src; job.from = job.source(src); }
     for (const t of job.tiles()) if (t.drawn !== src) { tileOf.set(t.btn, t); sight.observe(t.btn); }
   }
@@ -807,7 +807,12 @@
     nearTimer = 0;
     const job = jobs[state.tab], src = state.src;
     if (!src || !job || job.done !== src) return;
-    if (thumbEngine.lost) { for (const t of job.tiles()) t.drawn = null; drawThumbs(); return; }
+    const later = () => { nearTimer = setTimeout(paintNear, 30); };
+    if (!engine.ready) { later(); return; } // dựng sau bộ vẽ chính thì dùng lại được phần đã biên dịch
+    if (!thumbEngine || thumbEngine.lost) {
+      try { thumbEngine = new FL.Engine(makeCanvas(1, 1)); } catch (e) { return; } // thiếu bộ nhớ GPU: vẫn chọn được, chỉ không có ảnh mẫu
+    }
+    if (!thumbEngine.ready) { later(); return; }
     thumbEngine.setImage(job.from);
     thumbEngine.setMask(null);
     for (const t of near.splice(0, 5)) { job.paint(t, job.from); t.drawn = src; }

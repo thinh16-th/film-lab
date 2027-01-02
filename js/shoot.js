@@ -331,6 +331,7 @@
       const vw = video.videoWidth, vh = video.videoHeight;
       if (!vw || !vh || document.hidden) return false;
       ready();
+      if (!engine.ready) return false; // vừa mở trang, bộ màu còn đang biên dịch: bỏ qua nhịp này, không đứng chờ
       const c = S.crop(vw, vh, pref.aspect, digital()), [w, h] = S.fit(c.w * vw, c.h * vh, cam.side), flip = mirrored();
       if (finder.w !== w || finder.h !== h) { finder.w = w; finder.h = h; finder.style.aspectRatio = `${w} / ${h}`; view.style.setProperty('--r', w / h); }
       if (cam.direct) {

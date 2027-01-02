@@ -5,6 +5,8 @@
   const GLOW_SIZE = 384; // cạnh dài texture làm quầng sáng và nền mờ của khung
   const LENS_SIZE = 768; // cạnh dài texture làm mờ vùng
 
+  const MAIN = ['final', 'color', 'blur', 'bright']; // ảnh nào cũng cần: biên dịch trước, có đủ là vẽ được
+
   function hueToRgb(deg) {
     const h = ((deg % 360) + 360) % 360 / 60;
     const x = 1 - Math.abs(h % 2 - 1);
@@ -32,8 +34,10 @@
 
       const S = FL.SHADERS;
       this.prog = {};
+      this._born = performance.now();
       this._vert = this._shader(gl.VERTEX_SHADER, S.vert);
-      for (const k of ['color', 'detail', 'motion', 'bright', 'blur', 'lens', 'final', 'compose']) this.prog[k] = this._program(S[k]);
+      for (const k of [...MAIN, 'compose', 'detail', 'lens', 'motion']) this.prog[k] = this._program(S[k]);
+      gl.flush(); // đẩy việc biên dịch đi ngay, không đợi tới lần vẽ đầu
 
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -77,6 +81,14 @@
       gl.bindAttribLocation(p, 0, 'aPos');
       gl.linkProgram(p);
       return { p, frag, ok: false, loc: new Map() };
+    }
+
+    /** Đã biên dịch xong chưa; hỏi không làm trang đứng. Trình duyệt không cho hỏi, hoặc đợi quá 8 giây: coi như xong, lúc vẽ sẽ tự chờ. */
+    get ready() {
+      if (this._ready || this.lost) return true;
+      const gl = this.gl, x = gl.getExtension('KHR_parallel_shader_compile');
+      this._ready = !x || performance.now() - this._born > 8000 || MAIN.every((k) => gl.getProgramParameter(this.prog[k].p, x.COMPLETION_STATUS_KHR));
+      return this._ready;
     }
 
     _check(prog) {
