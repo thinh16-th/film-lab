@@ -677,8 +677,7 @@
           FL.tpl.overlay(ctx, W, H, t, o);
           for (const x of FL.tpl.textItems(t)) FL.tpl.drawText(ctx, W, H, x, o);
         };
-        const c = document.createElement('canvas');
-        paint(c);
+        const c = makeCanvas(Math.round(160 * G.parseAspect(t.aspect)), 160);
         thumbs.push(() => paint(c));
         b.append(c);
         b.append(el('span', { text: `${name} (${t.cells.length})` }));
@@ -897,7 +896,11 @@
       }
 
       const base3 = [['serif', 700], ['serif', 400], ['hand', 400], ['sans', 400], ['sans', 600], ['sans', 700]].map(([font, weight]) => ({ font, weight }));
-      loadFonts(base3).then(() => { thumbs.forEach((f) => f()); if (base) redrawTop(); });
+      loadFonts(base3).then(() => {
+        if (base) redrawTop();
+        const list = thumbs.slice(), step = () => { const f = list.shift(); if (f) { f(); setTimeout(step, 0); } }; // mỗi nhịp một mẫu, để tab mở ra ngay
+        step();
+      });
 
       const vp = $('viewport');
       const isCharm = (e) => state.tab === 'collage' && e.dataTransfer && [...e.dataTransfer.types].includes(DRAG_TYPE);

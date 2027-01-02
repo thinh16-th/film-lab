@@ -422,8 +422,8 @@
 
   /* ---------- Nạp ảnh ---------- */
   /** Đọc một file ảnh thành mục trong danh sách. */
-  /** light: chỉ để vẽ ra một lần (tab Chụp): giữ ảnh đã giải mã ở img.bmp, bỏ ảnh nhỏ và lịch sử. */
-  async function makeImage(f, light) {
+  /** first: sẽ mở ngay, nên giữ ảnh đã giải mã ở img.bmp cho select dùng. light: chỉ để vẽ ra một lần (tab Chụp): giữ ảnh đã giải mã ở img.bmp, bỏ ảnh nhỏ và lịch sử. */
+  async function makeImage(f, light, first) {
     const bmp = await toBitmap(f, { imageOrientation: 'from-image' });
     const side = Math.min(bmp.width, bmp.height), tc = makeCanvas(light ? 1 : 168, light ? 1 : 168), tx = tc.getContext('2d');
     tx.imageSmoothingQuality = 'high';
@@ -445,7 +445,7 @@
     };
     if (light) { img.bmp = bmp; return img; }
     img.hist = freshHist(img);
-    bmp.close();
+    if (first) img.bmp = bmp; else bmp.close();
     return img;
   }
   const freshHist = (img) => ({ list: [snap(img)], at: 0 });
@@ -454,30 +454,47 @@
     const files = Array.from(fileList);
     if (!files.length) return;
     const bad = [];
-    const first = state.images.length;
-    const good = [];
-    for (const file of files) {
-      if (ACCEPT.includes(file.type)) good.push({ file, hash: await FL.saved.fingerprint(file) }); else bad.push(file.name);
-    }
-    const { fresh, again } = FL.saved.dedupe(good, state.images);
-    for (const { file: f, hash } of fresh) {
-      try {
-        const img = await makeImage(f);
-        img.hash = hash;
+    const fresh = files.filter((f) => ACCEPT.includes(f.type) || (bad.push(f.name), false)), again = [], taken = [];
+    const isNew = async (file) => { // gọi lần lượt theo thứ tự file, để tấm trùng luôn là tấm sau
+      const x = { file, hash: await FL.saved.fingerprint(file) }, d = FL.saved.dedupe([x], [...state.images, ...taken]);
+      if (d.again.length) { again.push(...d.again); return null; }
+      taken.push(x);
+      return x;
+    };
+    // Ảnh nào xong hiện ngay ảnh đó, vẫn đúng thứ tự. Máy tính giải mã vài ảnh cùng lúc; điện thoại từng ảnh một vì ít bộ nhớ.
+    const slots = [], added = [];
+    let next = 0, shown = 0, opening = null, turn = Promise.resolve();
+    const flush = () => {
+      for (; shown in slots; shown++) {
+        const img = slots[shown];
+        if (!img) continue;
         state.images.push(img);
-      } catch (e) {
-        bad.push(f.name);
+        added.push(img);
+        appendThumb(img);
+        if (state.cur < 0) opening = select(state.images.length - 1); // đang chỉnh ảnh khác thì để yên
+        else if (img.bmp) { img.bmp.close(); img.bmp = null; }
       }
-    }
-    renderThumbs();
-    if (state.cur < 0 && state.images.length > first) await select(first); // đang chỉnh ảnh khác thì để yên
-    if (state.tab === 'collage') collage.added([...again.filter((x) => state.images.includes(x)), ...state.images.slice(first)]); // ảnh đã nạp sẵn vẫn được đưa vào ô
-    const dup = again.length ? `Bỏ qua ${again.length} ảnh trùng, đã có trong danh sách.` : '', n = state.images.length - first;
+    };
+    const lane = async () => {
+      while (next < fresh.length) {
+        const k = next++, f = fresh[k], mine = turn = turn.then(() => isNew(f)), x = await mine;
+        let img = null;
+        if (x) try { img = await makeImage(f, false, k === 0 && state.cur < 0); img.hash = x.hash; } catch (e) { bad.push(f.name); }
+        slots[k] = img; // chỉ điền khi xong hẳn: flush dừng ở ô còn thiếu
+        flush();
+      }
+    };
+    await Promise.all(Array.from({ length: TOUCH ? 1 : 3 }, lane));
+    await opening;
+    const here = (x) => state.images.includes(x);
+    if (state.tab === 'collage') collage.added([...again, ...added].filter(here)); // ảnh đã nạp sẵn vẫn được đưa vào ô
+    const dup = again.length ? `Bỏ qua ${again.length} ảnh trùng, đã có trong danh sách.` : '', n = added.length;
     if (bad.length) status(`Bỏ qua ${bad.length} file không đọc được: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? '…' : ''}${dup ? `. ${dup}` : ''}`, true);
     else status([n || !dup ? `Đã nạp ${n} ảnh.` : '', dup].filter(Boolean).join(' '));
   }
 
-  async function decode(img, maxSide) {
+  /** from: ảnh đã giải mã sẵn, nếu có thì chỉ thu nhỏ chứ không đọc lại file. */
+  async function decode(img, maxSide, from) {
     const k = Math.min(1, maxSide / Math.max(img.w, img.h));
     const opts = { imageOrientation: 'from-image' };
     if (k < 1) {
@@ -485,6 +502,7 @@
       opts.resizeHeight = Math.max(1, Math.round(img.h * k));
       opts.resizeQuality = 'high';
     }
+    if (from) { if (k === 1) return from; try { return await createImageBitmap(from, { ...opts, imageOrientation: 'none' }); } catch (e) { /* Safari cũ: đọc lại file */ } }
     return toBitmap(img.file, opts);
   }
 
@@ -511,7 +529,10 @@
     if (!img) { state.sug = null; $('imgInfo').textContent = ''; syncAll(); return; }
     $('imgInfo').textContent = `${img.name} · ${img.w}×${img.h}`;
     try {
-      const bmp = await decode(img, Math.min(PREVIEW_MAX, engine.maxSize));
+      const ready = img.bmp, side = Math.min(PREVIEW_MAX, engine.maxSize);
+      img.bmp = null;
+      const bmp = await decode(img, side, ready);
+      if (ready && ready !== bmp) ready.close();
       if (token !== selectToken) { bmp.close(); return; }
       if (state.src) state.src.close();
       state.src = bmp;
@@ -555,18 +576,19 @@
     collage.toggle(state.images[i]);
   }
 
-  function renderThumbs() {
-    const box = $('thumbs');
-    box.replaceChildren();
-    state.images.forEach((img, i) => {
-      box.append(el('div', { class: 'thumb', role: 'button', tabindex: '0', title: img.name,
-        onclick: () => onThumb(i),
-        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onThumb(i); } } }, [
-        el('img', { src: img.thumb, alt: img.name, draggable: 'false' }),
-        el('button', { class: 'rm', title: 'Bỏ ảnh này', 'aria-label': `Bỏ ${img.name}`, text: '×',
-          onclick: (e) => { e.stopPropagation(); removeImage(i); } }),
-      ]));
-    });
+  function thumbNode(img) {
+    const open = () => onThumb(state.images.indexOf(img));
+    return el('div', { class: 'thumb', role: 'button', tabindex: '0', title: img.name,
+      onclick: open,
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } }, [
+      el('img', { src: img.thumb, alt: img.name, draggable: 'false' }),
+      el('button', { class: 'rm', title: 'Bỏ ảnh này', 'aria-label': `Bỏ ${img.name}`, text: '×',
+        onclick: (e) => { e.stopPropagation(); removeImage(state.images.indexOf(img)); } }),
+    ]);
+  }
+  function appendThumb(img) { $('thumbs').append(thumbNode(img)); countThumbs(); }
+  function renderThumbs() { $('thumbs').replaceChildren(...state.images.map(thumbNode)); countThumbs(); }
+  function countThumbs() {
     $('count').textContent = `${state.images.length} ảnh`;
     $('count').classList.toggle('many', state.images.length > 1);
     markThumbs();
@@ -586,11 +608,11 @@
     [...$('thumbs').children].forEach((t, i) => {
       const img = state.images[i];
       t.classList.toggle('sel', inCollage ? state.collage.sel.includes(img) : i === state.cur);
+      const at = inCollage ? state.collage.sel.indexOf(img) : -1, mark = at >= 0 ? String(at + 1) : !inCollage && isEdited(img) ? 'dot' : '';
+      if ((t.dataset.mark || '') === mark) return; // gọi mỗi nhịp kéo thanh: không đổi thì không đụng vào trang
+      t.dataset.mark = mark;
       t.querySelectorAll('.dot, .order').forEach((n) => n.remove());
-      if (inCollage) {
-        const at = state.collage.sel.indexOf(img);
-        if (at >= 0) t.append(el('span', { class: 'order', text: String(at + 1) }));
-      } else if (isEdited(img)) t.append(el('span', { class: 'dot', title: 'Đã chỉnh' }));
+      if (mark) t.append(at >= 0 ? el('span', { class: 'order', text: mark }) : el('span', { class: 'dot', title: 'Đã chỉnh' }));
     });
   }
 
@@ -724,13 +746,15 @@
     pages.forEach((p, k) => {
       const face = el('i', { text: p.face || '0' });
       const btn = el('button', { class: 'dial ' + (p.cls || ''), onclick: () => show(k) }, [face, el('span', { text: p.title })]);
+      let was = '';
       const back = el('button', { class: 'back', text: 'Về gốc', 'aria-label': `Đưa ${p.title} về gốc`, onclick: () => { const i = curImg(); if (i) { p.reset(i); syncAll(); } } });
       marks.push(() => {
-        const img = curImg(), on = !!img && p.changed(img);
+        const img = curImg(), on = !!img && p.changed(img), v = img && p.value ? p.value(img) : 0;
+        if (was === `${on}${v}`) return;
+        was = `${on}${v}`;
         back.style.visibility = on ? 'visible' : 'hidden';
         btn.classList.toggle('changed', on);
         if (!p.value) return;
-        const v = img ? p.value(img) : 0;
         face.textContent = String(v);
         face.style.setProperty('--p', `${Math.abs(v) / (p.max || 100) * 360}deg`);
       });
@@ -753,30 +777,41 @@
   /* ---------- Ảnh thu nhỏ của chính ảnh đang mở, cho filter, máy ảnh và khung ---------- */
   const THUMB = 132, CARD = 200;
   let thumbEngine = null;
-  const jobs = {}; // tab -> {tiles: () => [...], source(src) -> canvas, paint(tile, source), done, timer}
+  const jobs = {}; // tab -> {tiles: () => [...{btn, canvas}], source(src) -> canvas, paint(tile, source), done, from}
   function shrink(src, w, h, square) {
     const c = makeCanvas(w, h), ctx = c.getContext('2d'), side = Math.min(src.width, src.height);
     ctx.imageSmoothingQuality = 'high';
     if (square) ctx.drawImage(src, (src.width - side) / 2, (src.height - side) / 2, side, side, 0, 0, w, h); else ctx.drawImage(src, 0, 0, w, h);
     return c;
   }
-  /** Vẽ bằng engine riêng, chia nhỏ để không giật. */
+  /* Chỉ vẽ ô đang thấy hoặc sắp cuộn tới; 161 ô filter mà màn hình chỉ thấy một phần nhỏ. */
+  let near = [], nearTimer = 0;
+  const tileOf = new WeakMap(); // nút -> ô
+  const sight = new IntersectionObserver((list) => {
+    for (const e of list) if (e.isIntersecting) { sight.unobserve(e.target); near.push(tileOf.get(e.target)); }
+    if (near.length && !nearTimer) paintNear();
+  }, { rootMargin: '300px', scrollMargin: '300px' });
+  /** Bắt đầu vẽ ảnh mẫu cho tab đang mở. Gọi khi đổi ảnh, đổi tab, hoặc có ô mới. */
   function drawThumbs() {
     const job = jobs[state.tab], src = state.src;
-    if (!src || !job || job.done === src) return;
-    clearTimeout(job.timer);
+    sight.disconnect();
+    clearTimeout(nearTimer);
+    near = []; nearTimer = 0;
+    if (!src || !job) return;
     try { if (!thumbEngine || thumbEngine.lost) thumbEngine = new FL.Engine(makeCanvas(1, 1)); } catch (e) { return; } // thiếu bộ nhớ GPU: vẫn chọn được, chỉ không có ảnh mẫu
-    job.done = src;
-    const from = job.source(src), queue = job.tiles().slice();
-    const step = () => {
-      if (job.done !== src || state.src !== src) return;
-      if (thumbEngine.lost) { job.done = null; drawThumbs(); return; }
-      thumbEngine.setImage(from);
-      thumbEngine.setMask(null);
-      for (const t of queue.splice(0, 5)) job.paint(t, from);
-      if (queue.length) job.timer = setTimeout(step, 0);
-    };
-    step();
+    if (job.done !== src) { job.done = src; job.from = job.source(src); }
+    for (const t of job.tiles()) if (t.drawn !== src) { tileOf.set(t.btn, t); sight.observe(t.btn); }
+  }
+  /** Vẽ bằng engine riêng, chia nhỏ để không giật. */
+  function paintNear() {
+    nearTimer = 0;
+    const job = jobs[state.tab], src = state.src;
+    if (!src || !job || job.done !== src) return;
+    if (thumbEngine.lost) { for (const t of job.tiles()) t.drawn = null; drawThumbs(); return; }
+    thumbEngine.setImage(job.from);
+    thumbEngine.setMask(null);
+    for (const t of near.splice(0, 5)) { job.paint(t, job.from); t.drawn = src; }
+    if (near.length) nearTimer = setTimeout(paintNear, 0);
   }
   const fitThumb = (src) => { const k = 176 / Math.max(src.width, src.height); return shrink(src, Math.max(1, Math.round(src.width * k)), Math.max(1, Math.round(src.height * k))); };
   /** Đặt ảnh nhỏ vào khung rồi vẽ gọn trong ô vuông của thẻ. */
@@ -929,6 +964,7 @@
       for (const id of favs) {
         const twin = filterTiles.find((t) => t.id === id && !t.fav), t = filterTile(id, FL.presetById(id).name);
         t.fav = true;
+        t.drawn = twin.drawn;
         t.canvas.getContext('2d').drawImage(twin.canvas, 0, 0);
         fav.g.append(t.btn);
       }
@@ -953,7 +989,7 @@
       const id = recipe().preset, i = favs.indexOf(id);
       if (i >= 0) favs.splice(i, 1); else favs.unshift(id);
       try { localStorage.setItem(FAV_KEY, JSON.stringify(favs)); } catch (e) { status('Trình duyệt không cho lưu, mục yêu thích chỉ giữ trong lần mở này.', true); }
-      syncFavs(); syncAll();
+      syncFavs(); syncAll(); drawThumbs();
       status(i >= 0 ? 'Đã bỏ khỏi Yêu thích.' : 'Đã thêm vào Yêu thích.');
     } });
     controls.push({ sync: () => {
@@ -2263,7 +2299,7 @@
   const TAB_MODES = { brush: ['blur', 'erase'], makeup: ['paint', 'hair', 'warp'] };
   /* Điện thoại: thanh dưới có nhóm, mỗi nhóm nhớ công cụ dùng gần nhất. */
   const lastOf = { look: 'filter', fx: 'texture', fix: 'layout', mix: 'collage' };
-  let lastEdit = 'filter';
+  let lastEdit = 'filter', collageBuilt = false;
   function setTab(t) {
     if (state.busy) return;
     if (state.tool === 'crop') exitCrop(false);
@@ -2289,6 +2325,7 @@
     state.view = { zoom: 1, px: 0, py: 0 };
     flushHist();
     collage.leave();
+    if (t === 'collage' && !collageBuilt) { collageBuilt = true; collage.build(); } // 14 mẫu và phông của chúng: chỉ dựng khi cần
     if (own()) own().enter();
     else {
       syncAll();
@@ -2322,18 +2359,23 @@
   }
   const exportQuality = () => clamp(parseInt($('quality').value, 10) || 92, 50, 100) / 100;
 
-  /** Render một ảnh ở kích thước gốc. Trả về {blob, shrunk}. */
-  /** how.bmp: ảnh đã giải mã sẵn; how.peek(canvas): xem kết quả trước khi nén. */
+  /** Render một ảnh ở kích thước gốc. Trả về {blob, shrunk}. how.bmp: ảnh đã giải mã sẵn; how.peek(canvas): xem kết quả trước khi nén. */
   async function renderFull(img, ext, quality, how) {
+    const out = await drawFull(img, ext, quality, how);
+    return { blob: await out.blob, shrunk: out.shrunk };
+  }
+  /** Như renderFull nhưng xong ngay khi vẽ xong; blob là lời hứa, file còn đang nén. */
+  async function drawFull(img, ext, quality, how) {
     const styled = img.recipe.frameStyle !== 'none';
     if (styled) await loadFrameFonts(img.recipe.frameStyle); // tải trước: từ lúc đọc xong ảnh phải vẽ một mạch, vì tab Chụp dùng chung bộ vẽ
     const ready = how && how.bmp;
     const bmp = ready && Math.max(ready.width, ready.height) <= engine.maxSize ? ready : await decode(img, engine.maxSize);
     if (ready && ready !== bmp) ready.close();
     try {
-      const st = buildStage(img, bmp, {});
+      const st = buildStage(img, bmp, {}), shrunk = bmp.width < img.w;
       liveEngine().setImage(st.content);
       engine.setMask(st.mask);
+      bmp.close(); // đã nằm trong GPU: trả gần 50 MB trước khi vẽ và nén
       engine.render(img.recipe, { lens: img.lens, noFrame: styled, stamp: stampOf(img, true) });
       let blob;
       if (styled) {
@@ -2341,14 +2383,18 @@
         drawFrame(c, img, engine.maxSize);
         if (engine.lost) throw new Error('bộ vẽ bị hệ thống thu hồi');
         if (how && how.peek) how.peek(c);
-        blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Không tạo được file ảnh.'))), MIME[ext], quality));
+        if (state.tab !== 'shoot') rebuild();
+        blob = new Promise((res, rej) => c.toBlob((b) => {
+          c.width = c.height = 1; // trả vùng vẽ ngay (khung của ảnh 12 MP gần 100 MB), không đợi trình duyệt dọn
+          if (b) res(b); else rej(new Error('Không tạo được file ảnh.'));
+        }, MIME[ext], quality));
       } else {
         if (how && how.peek) how.peek(engine.canvas);
-        const wait = engine.toBlob(MIME[ext], quality); // canvas đã được chép: trả ngay bộ vẽ cho ảnh đang chỉnh
+        blob = engine.toBlob(MIME[ext], quality); // canvas đã được chép: trả ngay bộ vẽ cho ảnh đang chỉnh
         if (state.tab !== 'shoot') rebuild();
-        blob = await wait;
       }
-      return { blob, shrunk: bmp.width < img.w };
+      blob.catch(() => {}); // lỗi được báo ở nơi chờ blob
+      return { blob, shrunk };
     } finally {
       bmp.close();
     }
@@ -2433,25 +2479,35 @@
     const q = exportQuality();
     const names = FL.uniqueNames(list.map((img) => FL.outName(img.name, ext)));
     const failed = [], done = [];
-    let shrunk = 0;
+    let shrunk = 0, last = null; // last: ảnh vừa vẽ xong, file còn đang nén
+    const fail = (i, e) => failed.push(`${list[i].name} (${e.message})`);
+    const finish = async () => {
+      if (!last) return;
+      const { i, out } = last;
+      last = null;
+      try {
+        const blob = await out.blob;
+        if (dirHandle) {
+          const fh = await dirHandle.getFileHandle(names[i], { create: true });
+          const w = await fh.createWritable();
+          await w.write(blob);
+          await w.close();
+          done.splice(0, 1, { blob, name: names[i] }); // đã ghi ra folder, chỉ giữ ảnh cuối để hiện
+        } else done.push({ blob, name: names[i] });
+        if (out.shrunk) shrunk++;
+      } catch (e) { fail(i, e); }
+    };
     setBusy(true);
     try {
       for (let i = 0; i < list.length; i++) {
         status(`Đang xuất ${i + 1}/${list.length}: ${names[i]}`, false, true);
-        try {
-          const out = await renderFull(list[i], ext, q);
-          if (out.shrunk) shrunk++;
-          if (dirHandle) {
-            const fh = await dirHandle.getFileHandle(names[i], { create: true });
-            const w = await fh.createWritable();
-            await w.write(out.blob);
-            await w.close();
-            done.splice(0, 1, { blob: out.blob, name: names[i] }); // đã ghi ra folder, chỉ giữ ảnh cuối để hiện
-          } else done.push({ blob: out.blob, name: names[i] });
-        } catch (e) {
-          failed.push(`${list[i].name} (${e.message})`);
-        }
+        let out = null;
+        try { out = await drawFull(list[i], ext, q); } catch (e) { await finish(); fail(i, e); continue; }
+        await finish(); // máy tính: ảnh trước nén trong lúc ảnh này giải mã và vẽ
+        last = { i, out };
+        if (TOUCH) await finish(); // điện thoại ít bộ nhớ: từng ảnh một
       }
+      await finish();
     } finally {
       setBusy(false);
     }
@@ -2645,7 +2701,6 @@
     buildLayoutTab();
     buildBrushTab();
     buildMakeupTab();
-    collage.build();
     bind();
     setTab('camera');
   }

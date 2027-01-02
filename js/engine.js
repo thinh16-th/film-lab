@@ -32,7 +32,8 @@
 
       const S = FL.SHADERS;
       this.prog = {};
-      for (const k of ['color', 'detail', 'motion', 'bright', 'blur', 'lens', 'final', 'compose']) this.prog[k] = this._program(S.vert, S[k]);
+      this._vert = this._shader(gl.VERTEX_SHADER, S.vert);
+      for (const k of ['color', 'detail', 'motion', 'bright', 'blur', 'lens', 'final', 'compose']) this.prog[k] = this._program(S[k]);
 
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -61,22 +62,30 @@
       this.stampFrom = null;     // canvas dấu ngày đang nằm trong texture
     }
 
-    _program(vsSrc, fsSrc) {
-      const gl = this.gl;
-      const compile = (type, src) => {
-        const sh = gl.createShader(type);
-        gl.shaderSource(sh, src);
-        gl.compileShader(sh);
-        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error('Lỗi shader: ' + gl.getShaderInfoLog(sh));
-        return sh;
-      };
-      const p = gl.createProgram();
-      gl.attachShader(p, compile(gl.VERTEX_SHADER, vsSrc));
-      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+    _shader(type, src) {
+      const gl = this.gl, sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    }
+
+    /** Chỉ gửi đi biên dịch, không hỏi kết quả: hỏi ngay thì trang đứng chờ từng cái. Lỗi được kiểm ở _check, lần đầu dùng tới. */
+    _program(fsSrc) {
+      const gl = this.gl, p = gl.createProgram(), frag = this._shader(gl.FRAGMENT_SHADER, fsSrc);
+      gl.attachShader(p, this._vert);
+      gl.attachShader(p, frag);
       gl.bindAttribLocation(p, 0, 'aPos');
       gl.linkProgram(p);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Lỗi link shader: ' + gl.getProgramInfoLog(p));
-      return { p, loc: new Map() };
+      return { p, frag, ok: false, loc: new Map() };
+    }
+
+    _check(prog) {
+      const gl = this.gl;
+      if (!gl.getProgramParameter(prog.p, gl.LINK_STATUS)) {
+        this._alive();
+        throw new Error('Lỗi shader: ' + [gl.getShaderInfoLog(this._vert), gl.getShaderInfoLog(prog.frag), gl.getProgramInfoLog(prog.p)].filter(Boolean).join(' '));
+      }
+      prog.ok = true;
     }
 
     _texture() {
@@ -171,6 +180,7 @@
     }
 
     _size(w, h) {
+      if (this.width !== w || this.height !== h) for (const t of [this.fbI, this.fbF]) if (t.w) this._resize(t, 1, 1); // trả bộ nhớ: sau khi xuất ảnh 12 MP mỗi vùng giữ gần 50 MB
       this.width = w;
       this.height = h;
       this._resize(this.fbA, w, h);
@@ -213,6 +223,7 @@
 
     _use(prog, target) {
       const gl = this.gl;
+      if (!prog.ok) this._check(prog);
       gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
       gl.viewport(0, 0, target ? target.w : this.outW, target ? target.h : this.outH);
       gl.useProgram(prog.p);
