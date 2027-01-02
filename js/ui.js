@@ -355,6 +355,42 @@
     const brush = isBrushTool();
     $('btnUndo').disabled = !h || state.busy || (brush ? !canUndoTool(img, state.tool) : h.at === 0 && histFor !== img);
     $('btnRedo').disabled = !h || state.busy || brush || h.at >= h.list.length - 1 || histFor === img;
+    drawSteps(img, h, brush || state.busy);
+  }
+  /** Tên một bước: cái gì đã đổi so với bước trước. a, b: chuỗi do snap tạo. */
+  function stepName(a, b) {
+    const x = JSON.parse(a), y = JSON.parse(b), q = y.recipe;
+    const keys = Object.keys(q).filter((k) => JSON.stringify(q[k]) !== JSON.stringify(x.recipe[k])), has = (list) => keys.some((k) => list.includes(k));
+    const p = FL.presetById(q.preset), cam = FL.cameraById(q.cam), lut = q.lut && FL.luts.get(q.lut);
+    if (keys.includes('cam')) return cam ? cam.name : 'Bỏ máy';
+    if (y.match && JSON.stringify(x.match) !== JSON.stringify(y.match)) return 'Theo ảnh mẫu';
+    if (keys.includes('preset') || keys.includes('lut')) return p ? p.name : lut ? lut.name : 'Bỏ filter';
+    if (keys.length === 1 && LABELS[keys[0]]) return `${LABELS[keys[0]]} ${q[keys[0]]}`;
+    if (keys.length === 1 && keys[0] === 'strength') return `Cường độ ${q.strength}`;
+    if (!keys.length) return 'Bố cục';
+    const hit = [['Chỉnh', FL.PARTS.adjust], ['Nét mờ', FL.PARTS.blur], ['Đánh đèn', FL.PARTS.light], ['Khung', FL.FRAME_KEYS], ['Chất liệu', [...FL.PARTS.texture, 'seed']]].filter((g) => has(g[1]));
+    return hit.length === 1 ? hit[0][0] : 'Nhiều phần';
+  }
+  const stepNames = new WeakMap(); // lịch sử -> {list, names}: chỉ tính tên cho bước mới
+  let stepsNow = [];
+  /** Dải bước chỉnh của ảnh đang mở; bấm để về đúng bước đó. Được gọi mỗi nhịp kéo thanh nên không đổi thì thôi. */
+  function drawSteps(img, h, locked) {
+    const now = [h, h && h.at, h && h.list.length, h && h.list[h.list.length - 1], locked];
+    if (now.every((v, i) => v === stepsNow[i])) return;
+    stepsNow = now;
+    const box = $('steps');
+    if (!h) { box.replaceChildren(); return; }
+    const old = stepNames.get(h) || { list: [], names: [] };
+    const names = h.list.map((s, i) => { const k = old.list.indexOf(s); return k > 0 && i > 0 && old.list[k - 1] === h.list[i - 1] ? old.names[k] : i ? stepName(h.list[i - 1], s) : JSON.parse(s).recipe.cam === 'none' && h.list.length < HIST_MAX ? 'Gốc' : 'Ban đầu'; });
+    stepNames.set(h, { list: h.list.slice(), names });
+    box.replaceChildren(...names.map((text, i) => {
+      const b = el('button', { text, title: i === h.at ? 'Bước đang xem' : 'Về bước này', onclick: () => travel(i - h.at) });
+      if (i === h.at) b.setAttribute('aria-current', 'step');
+      b.disabled = locked;
+      return b;
+    }));
+    const on = box.children[h.at];
+    if (on) box.scrollLeft = on.offsetLeft - box.offsetLeft - (box.clientWidth - on.offsetWidth) / 2;
   }
   /** Ở tab Cọ và Make up, hoàn tác là bỏ nét vừa vẽ. */
   const isBrushTool = () => !!state.tool && state.tool !== 'crop';
@@ -365,7 +401,7 @@
     if (!img || state.busy || own() || isBrushTool()) return;
     flushHist();
     const h = img.hist;
-    if (h.at + step < 0 || h.at + step >= h.list.length) return;
+    if (!step || h.at + step < 0 || h.at + step >= h.list.length) return;
     h.at += step;
     exitCrop(false);
     setOriginal(false);
@@ -719,7 +755,7 @@
   const TEXTURE_ON = (r) => r.texType !== 'none' || ['grainAmt', 'halAmt', 'vignette', 'dust', 'soft', 'aberr', 'flash', 'leak', 'lofi'].some((k) => r[k] > 0);
 
   function panelHead(panel, tab, title, clearText) {
-    const b = button(clearText, () => {
+    const b = button('', () => {
       const img = curImg();
       if (!img) return;
       TAB_PARTS[tab].clear(img);
@@ -727,8 +763,11 @@
       geoChanged();
     }, 'small clear');
     marks.push(() => { b.disabled = !curImg() || !TAB_PARTS[tab].used(curImg()); });
+    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
+    b.append(el('span', { text: clearText }));
+    b.setAttribute('aria-label', clearText);
     b.title = `Đưa phần ${title} về gốc, các phần khác giữ nguyên`;
-    panel.append(el('div', { class: 'panelHead' }, [el('h2', { text: title }), b]));
+    panel.append(el('div', { class: 'panelHead quick' }, [el('h2', { text: title }), b]));
   }
 
   /** Các mục trong một tab. Máy tính: xếp dọc, thấy hết. Điện thoại: dải nút ngang, mỗi lần mở một mục.
@@ -768,7 +807,8 @@
     show(0);
   }
 
-  const param = (key, label, kind) => sliderRow(label, FL.RANGES[key], () => FL.DEFAULT_RECIPE[key], (r) => r[key], (r, v) => { r[key] = v; }, { kind });
+  const LABELS = {}; // tên thanh trượt, để gọi tên bước trong lịch sử
+  const param = (key, label, kind) => (LABELS[key] = label, sliderRow(label, FL.RANGES[key], () => FL.DEFAULT_RECIPE[key], (r) => r[key], (r, v) => { r[key] = v; }, { kind }));
   /** Mục gắn với một nhóm trường của công thức. */
   const recipePage = (title, keys, nodes, main, more) => ({ title, nodes,
     changed: (i) => FL.keysChanged(i.recipe, keys),
@@ -884,6 +924,8 @@
     };
     const card = (cam) => {
       const canvas = makeCanvas(CARD, CARD), b = el('button', { class: 'tile cam', title: cam ? cam.line : 'Không dùng máy', onclick: () => pick(cam) }, [el('div', { class: 'shot' }, [canvas]), el('b', { text: cam ? cam.name : 'Không máy' }), el('span', { text: cam ? cam.line : 'Ảnh như cũ' })]);
+      const box = cam ? cam.body.c : '#8b8271', lin = [1, 3, 5].map((i) => (parseInt(box.slice(i, i + 2), 16) / 255) ** 2.2);
+      b.style.cssText = `--box:${box};--stripe:${cam ? cam.body.t : '#cdc4b0'};--on-box:${lin[0] * 0.21 + lin[1] * 0.72 + lin[2] * 0.07 > 0.18 ? '#1a1714' : '#fffaf0'}`; // chữ trên nắp: chọn màu tương phản hơn
       if (cam) b.firstChild.insertAdjacentHTML('beforeend', FL.cameraSvg(cam));
       cards.push({ cam, canvas, btn: b });
       return b;
@@ -2350,6 +2392,7 @@
     const has = !!curImg();
     for (const id of ['btnApplyAll', 'btnReset', 'btnExportOne', 'btnExportAll', 'btnCompare']) $(id).disabled = !has || state.busy;
     if (own()) $('btnExportOne').disabled = state.busy || !own().ready();
+    document.body.classList.toggle('no-collage', !!own() && !state.collage.sel.length);
     $('shutterLabel').textContent = state.tab === 'collage' ? 'Xuất ghép' : 'Xuất ảnh';
   }
 
@@ -2692,6 +2735,7 @@
       openImage: async (img) => { state.images.push(img); renderThumbs(); setTab('camera'); await select(state.images.length - 1); } });
     if (TOUCH) engine.maxSize = Math.min(engine.maxSize, 4096); // iPhone giới hạn canvas ~16,7 triệu điểm ảnh
     setBody(document.documentElement.dataset.body);
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => setBody(document.documentElement.dataset.body)); // màu thanh trình duyệt theo nền sáng tối
     loadSaved();
     FL.imports.shelf.load().then(() => { syncAll(); rebuild(); }, () => { if (state.saved.some((x) => x.recipe.lut)) status('Không đọc được LUT đã cất. Hãy nhập lại file .cube.', true); });
     loadFavs();

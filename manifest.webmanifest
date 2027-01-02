@@ -1,6 +1,6 @@
 {
   "name": "Film Lab", "short_name": "Film Lab", "lang": "vi", "id": "./", "start_url": "./", "scope": "./", "display": "standalone",
-  "background_color": "#c9d9cf", "theme_color": "#c9d9cf",
+  "background_color": "#f3efe6", "theme_color": "#f3efe6",
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },

@@ -5,30 +5,33 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Film Lab</title>
 <meta name="description" content="Chọn máy ảnh film, khung viền trắng, ghép ảnh và hiệu ứng nét mờ ngay trên máy của bạn.">
-<meta name="theme-color" content="#c9d9cf">
+<meta name="theme-color" content="#f3efe6">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Film Lab">
 <link rel="icon" type="image/svg+xml" href="logo_nho.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon.png">
-<link rel="stylesheet" href="css/app.css?v=20270102b">
+<link rel="stylesheet" href="css/app.css?v=20270102c">
 <script>
-  // Màu thân máy: đặt trước khi vẽ để không nháy
+  // Màu máy: đặt trước khi vẽ để không nháy. Bản cũ luôn ghi 'mint' dù user chưa chọn, nên lần đầu mở bản mới thì coi 'mint' là chưa chọn.
   try {
-    document.documentElement.dataset.body = localStorage.getItem('filmlab.body') || 'mint';
-  } catch (e) { document.documentElement.dataset.body = 'mint'; }
+    const was = localStorage.getItem('filmlab.body'), old = !localStorage.getItem('filmlab.ui');
+    document.documentElement.dataset.body = !was || (old && was === 'mint') ? 'soi' : was;
+    localStorage.setItem('filmlab.ui', '2');
+  } catch (e) { document.documentElement.dataset.body = 'soi'; }
 </script>
 </head>
 <body>
 <div id="app">
   <header id="deck">
-    <span class="lens" aria-hidden="true"></span>
+    <img class="lens" src="logo_nho.svg" alt="">
     <h1>Film Lab</h1>
     <button id="btnAdd2" class="btn icon" aria-label="Thêm ảnh" title="Thêm ảnh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
     <button id="count" class="counter" title="Hiện hoặc ẩn dải ảnh">0 ảnh</button>
     <output id="status" class="lcd"></output>
-    <div id="bodies" role="group" aria-label="Màu thân máy">
+    <div id="bodies" role="group" aria-label="Màu máy">
+      <button data-body="soi" style="--c:linear-gradient(135deg,#fffdf7 50%,#1d1b18 50%)" aria-label="Sáng tối theo thiết bị" title="Sáng tối theo thiết bị"></button>
       <button data-body="mint" style="--c:#c9d9cf" aria-label="Thân máy xanh mint" title="Xanh mint"></button>
       <button data-body="kem" style="--c:#eadfc9" aria-label="Thân máy kem" title="Kem"></button>
       <button data-body="hong" style="--c:#efced0" aria-label="Thân máy hồng" title="Hồng"></button>
@@ -37,11 +40,12 @@
     <button id="btnHelp" class="btn icon" aria-pressed="false" aria-label="Hướng dẫn" title="Hiện hướng dẫn">?</button>
   </header>
 
-  <aside id="left" aria-label="Hộp phim">
+  <aside id="left" aria-label="Dải phim">
     <button id="btnAdd" class="addTile" aria-label="Thêm ảnh">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg><span>Thêm ảnh</span>
     </button>
     <input id="fileInput" type="file" multiple accept="image/jpeg,image/png,image/webp" hidden>
+    <div id="steps" role="group" aria-label="Các bước chỉnh của ảnh đang mở"></div>
     <div id="thumbs" aria-label="Ảnh đã nạp"></div>
   </aside>
 
@@ -167,24 +171,24 @@
   </div>
 </dialog>
 
-<script src="js/presets.js?v=20270102b"></script>
-<script src="js/saved.js?v=20270102b"></script>
-<script src="js/analyze.js?v=20270102b"></script>
-<script src="js/geometry.js?v=20270102b"></script>
-<script src="js/meta.js?v=20270102b"></script>
-<script src="js/frames.js?v=20270102b"></script>
-<script src="js/cameras.js?v=20270102b"></script>
-<script src="js/shaders.js?v=20270102b"></script>
-<script src="js/engine.js?v=20270102b"></script>
-<script src="js/match.js?v=20270102b"></script>
-<script src="js/imports.js?v=20270102b"></script>
-<script src="js/templates.js?v=20270102b"></script>
-<script src="js/charms.js?v=20270102b"></script>
-<script src="js/collage.js?v=20270102b"></script>
-<script src="js/detect.js?v=20270102b"></script>
-<script src="js/select.js?v=20270102b"></script>
-<script src="js/makeup.js?v=20270102b"></script>
-<script src="js/shoot.js?v=20270102b"></script>
-<script src="js/ui.js?v=20270102b"></script>
+<script src="js/presets.js?v=20270102c"></script>
+<script src="js/saved.js?v=20270102c"></script>
+<script src="js/analyze.js?v=20270102c"></script>
+<script src="js/geometry.js?v=20270102c"></script>
+<script src="js/meta.js?v=20270102c"></script>
+<script src="js/frames.js?v=20270102c"></script>
+<script src="js/cameras.js?v=20270102c"></script>
+<script src="js/shaders.js?v=20270102c"></script>
+<script src="js/engine.js?v=20270102c"></script>
+<script src="js/match.js?v=20270102c"></script>
+<script src="js/imports.js?v=20270102c"></script>
+<script src="js/templates.js?v=20270102c"></script>
+<script src="js/charms.js?v=20270102c"></script>
+<script src="js/collage.js?v=20270102c"></script>
+<script src="js/detect.js?v=20270102c"></script>
+<script src="js/select.js?v=20270102c"></script>
+<script src="js/makeup.js?v=20270102c"></script>
+<script src="js/shoot.js?v=20270102c"></script>
+<script src="js/ui.js?v=20270102c"></script>
 </body>
 </html>
